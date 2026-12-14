@@ -6,7 +6,17 @@
 **Working approach:** One small, verifiable task at a time\
 **Primary goal:** Deliver a secure, usable first production release as
 soon as realistically possible, without unnecessary complexity.\
-**Last roadmap update:** 14 December 2026
+**Last roadmap update:** Stage 1 Task 1.3B local Super Admin transition mechanism
+
+**Standalone release revision:** The first deployment will use
+Super-Admin-managed employee records and manual OJT assignments in
+MongoDB. A standalone password-authentication foundation is implemented;
+role administration now uses standalone-compatible atomic document
+updates. Employee management, manual assignment, real reviewer mapping
+and production deployment remain incomplete. PeopleStrong SSO and
+ClickHouse synchronization are deferred until after the standalone
+release. The application must not use development mock identities in
+production.
 
 ------------------------------------------------------------------------
 
@@ -163,8 +173,10 @@ assume all items are scored until the approved workbook is checked.
 -   [~] Store Manager / ASM review access must be limited to the
     employees and stores they are authorized to review.
 -   [~] Super Admin access must be securely provisioned against a
-    verified identity, not through a hard-coded production
-    username/password.
+    company-approved identity, not through a hard-coded production
+    username/password. A one-time local bootstrap mechanism now exists,
+    but V-Mart identity verification and production provisioning controls
+    remain external/manual.
 
 ## A4. Workflow rules to confirm with the business
 
@@ -220,7 +232,7 @@ running the tests again.
 -   [x] Submission checks were reported for authentication, employee
     ownership, designation, template, allowed assignment state, CSRF and
     complete observations.
--   [~] Latest verified backend test result: 55 passed, 3 failed.
+-   [x] Latest verified backend test result: 59 passed, 0 failed.
 -   [x] Latest reported backend check passed.
 -   [x] Latest reported frontend production build passed.
 -   \[\~\] ClickHouse connection and employee lookup foundation were
@@ -269,6 +281,10 @@ schema, indexes and compatibility before extending it.
     roadmap.
 -   [x] 0.11 Reconcile this roadmap and `docs/PROGRESS.md` with
     `docs/PROJECT_AUDIT_2026-12-14.md`.
+-   [x] 0.12 Investigate and fix the failing backend tests.
+    The test template helper now explicitly creates verified, scored
+    templates; a separate regression test verifies unconfirmed templates
+    remain fail-closed.
 
 **Acceptance criteria:** We have a file-backed audit, actual test
 results, known blockers and one agreed next task. No source files or
@@ -395,7 +411,7 @@ access another employee's records.
 backend-calculated and reproducible score/result, and cannot be changed
 by manipulating browser values. Boundary tests pass.
 
-### Three failing test investigation
+### Three failing test investigation — corrected in Task 0.12
 
 The 3 current backend-test failures are **test-fixture configuration
 failures**, not evidence that the review route or final scoring
@@ -416,12 +432,11 @@ Evidence:
 - The review route deliberately refuses scoring when the template field
   is not confirmed, so it returns HTTP 409 and does not complete approval.
 
-Recommended correction in the later test-maintenance task: update the
-test template helper to set `scoredObservationCountConfirmed: true` for
-scored test templates and add an explicit test preserving the fail-closed
-behaviour for an unconfirmed template. Do not change the application
-model or scoring guard to make the fixtures pass. This task only reconciles
-planning documents; no test or source change is made here.
+Correction completed: the test template helper now sets
+`scoredObservationCountConfirmed: true` because synthetic templates in
+these review/scoring tests represent verified scored checklists.
+An explicit regression test keeps templates with the flag set to `false`
+blocked from final approval.
 
 ## Stage 5 --- Assessment history and legacy compatibility
 
@@ -496,6 +511,8 @@ attempt and review remains auditable.
 **Priority:** High for initial release; exact scope to confirm
 
 -   [~] 7.1 Confirm who creates and manages assignments.
+    Super Admin is the intended owner; the standalone employee/assignment
+    administration implementation is not yet present.
 -   [ ] 7.2 Verify or implement an authorized assignment list for
     operational admins.
 -   [ ] 7.3 Support assignment to the correct employee and checklist
@@ -515,9 +532,134 @@ attempt and review remains auditable.
 agreed first-release assignments without direct database editing.
 Unneeded bulk-management features are deferred.
 
-## Stage 8 --- ClickHouse employee verification and PeopleStrong identity
+### Stage 7A --- Standalone authentication foundation (Stage 1 Task 1.2)
 
-**Priority:** Critical deployment dependency
+-   [x] Implement username/employee-code and password login using
+    server-side scrypt password hashes; no plaintext password is stored.
+-   [x] Create and validate opaque MongoDB-backed sessions; support
+    logout, expiry, authorization-version checks and session cookies.
+-   [x] Add generic credential failures, per-account repeated-failure
+    throttling, audit events, CSRF and trusted-Origin checks.
+-   [x] Add a one-time operator bootstrap command for the initial Super
+    Admin; it has no public registration/bootstrap endpoint and refuses
+    reuse after completion.
+-   [x] Add standalone login, session restore and logout UI wiring; keep
+    development mock authentication separate and unavailable in
+    production.
+-   [x] Verify automated login/session/bootstrap tests, backend checks
+    and frontend production build.
+-   [x] Browser-verify login, refresh persistence and logout against an
+    isolated local test database.
+-   [~] Verify production HTTPS/proxy configuration and repeat the
+    browser flow against the V-Mart-approved deployment before real-user
+    rollout.
+
+**Status:** Implementation and automated test acceptance pass. This is
+an authentication foundation, not a production-readiness claim: initial
+account identity is not verified by PeopleStrong/ClickHouse, employee
+account creation is not implemented, and deployment settings require IT
+approval.
+
+### Stage 7B --- Standalone-compatible role administration (Stage 1 Task 1.3)
+
+-   [x] Grant roles by inserting one assignment document with its initial
+    canonical history and audit event embedded in that same document.
+-   [x] Revoke roles through a conditional single-document update that
+    changes assignment status and appends canonical history/audit
+    together; concurrent duplicate revocations cannot both succeed.
+-   [x] Confirmed there is no in-place role/scope edit API; an
+    administrator must revoke and then issue a new grant.
+-   [x] Change L&D training permissions through a version-checked atomic
+    `RoleDefinition` update that stores the new permissions, revision
+    history and canonical audit events together.
+-   [x] Retain the existing role-history and audit collections as
+    projections; provide canonical embedded events when a projection
+    write fails and expose projection/session-invalidation outcomes.
+-   [x] Keep duplicate active assignments blocked by the existing unique
+    partial index; keep Super Admin grants unavailable to application
+    routes and deny all application revocations of Super Admin.
+-   [x] Verify grant, revoke, permission changes, concurrent requests,
+    failed writes and projection failures using standalone MongoDB;
+    verify these role routes do not open MongoDB sessions.
+
+**Status:** Implemented and verified on a standalone MongoDB test
+instance. Each authorization mutation and its canonical event are atomic
+within one MongoDB document. The event-collection projections and
+session invalidation are separate follow-up writes, not a multi-document
+atomic transaction. Projection failures are reported and canonical
+history remains readable; a session-invalidation failure is reported,
+while authorization continues to be derived from current role records.
+L&D permission history is capped at 500 revisions and safely blocks
+further changes until an archival process exists. The app does not
+provide a Super Admin grant or revoke workflow; bootstrap/recovery
+remains IT-controlled. Non-self organisational scopes still fail closed
+until authoritative scope verification is configured.
+
+### Stage 7C --- One-time local Super Admin transition (Stage 1 Task 1.3B)
+
+-   [x] Add a separate, explicit-opt-in operator command; leave the
+    initial `bootstrap:super-admin` safeguards unchanged.
+-   [x] Restrict the command to development mode, standalone MongoDB,
+    approved loopback hosts, and the exact local application database;
+    reject the isolated test database and non-local/replica-set targets.
+-   [x] Require standalone authentication to be enabled; require exactly
+    one recognized development-mock Super Admin and reject unknown
+    active Super Admin assignments or conflicting bootstrap state.
+-   [x] Prompt for a new username/display name and a twice-entered hidden
+    password; hash it using the existing scrypt implementation.
+-   [x] Create a separate account and Super Admin assignment with
+    canonical embedded history/audit and a resumable one-time marker.
+-   [x] Preserve the mock account, its role assignment, old audit/history
+    records and sessions. Do not disable mock authentication.
+-   [x] Test target validation, separate login/account creation,
+    duplicate/unknown-admin rejection, history preservation and retry
+    after interruption using only the isolated authentication test DB.
+-   [ ] Execute the transition against the local application database
+    only after the user approves, confirms a restorable backup, and
+    completes the local configuration steps below.
+
+**Status:** The transition mechanism is implemented and verified; the
+real local account has **not** been created. The command does not prove a
+V-Mart employment identity and is not production provisioning.
+
+**Local steps, to be done later by the operator:**
+
+1. Make and verify a restorable backup of `vmart_digital_ojt` using the
+   approved local/IT MongoDB backup procedure. Do not continue without a
+   backup; no backup command or credential is invented here.
+2. In the local backend environment, set `NODE_ENV=development`,
+   `STANDALONE_AUTH_ENABLED=true`, and ensure `MONGODB_URI` targets only
+   `localhost`, `127.0.0.1` or `::1` and database `vmart_digital_ojt`.
+   Keep the existing mock-auth setting unchanged until standalone login
+   is verified. For the development frontend login screen, set
+   `VITE_AUTH_MODE=standalone`. These settings were not changed by this
+   task.
+3. From PowerShell, run:
+
+       Set-Location 'D:\vmart_ojt_tool\backend'
+       npm run transition:local-super-admin -- --confirm-local-super-admin-transition
+
+   Choose a username and display name at the prompts; the username is
+   normalized to uppercase. Enter and confirm the password only in the
+   hidden terminal prompts. Use at least 12 characters. Never put the
+   password in a command, file, chat, or log.
+4. Sign in through the standalone login screen and verify the profile
+   shows the new local account and Super Admin access. Do not disable
+   mock authentication or revoke its sessions until this succeeds.
+
+**Interruption and rollback:** The script does not use a MongoDB
+transaction; each document write is atomic, not the whole process. If
+interrupted, rerun only with the same username, display name and
+password; it verifies existing partial records before resuming. A
+completed marker refuses reruns. Never delete the marker, user, role
+assignment or history by hand. If the command reports a conflict or the
+credentials are unavailable, stop and get developer/DBA help. There is
+no automatic rollback; use the pre-run backup only through the approved
+restore procedure and account for any writes made after that backup.
+
+## Stage 8 --- PeopleStrong identity and ClickHouse verification
+
+**Priority:** Deferred until after the first standalone release
 
 ### 8A. ClickHouse verification
 
@@ -563,9 +705,10 @@ Unneeded bulk-management features are deferred.
 signed-in user to the correct eligible employee record. No production
 access depends on a browser-supplied employee code or mock identity.
 
-**External dependency:** PeopleStrong and V-Mart IT must provide the
-approved integration details, test environment and required access.
-Development cannot safely invent these.
+**Deferred external dependency:** PeopleStrong and V-Mart IT must provide
+the approved integration details, test environment and required access.
+They are not blockers for the standalone Super-Admin/manual-assignment
+release.
 
 ## Stage 9 --- Security, privacy and production hardening
 
@@ -613,7 +756,8 @@ Test with synthetic accounts and approved test environments.
 -   [x] 10.3 Verify wrong designation cannot access the other checklist.
 -   [x] 10.4 Verify incomplete and invalid submissions are rejected.
 -   [~] 10.5 Verify scoring and the 80% boundary.
-    Implementation exists; the 3-test fixture field currently blocks final approval cases.
+    Implementation exists and the test fixture now represents confirmed
+    scored observations; boundary and fail-safe behavior are covered.
 -   [x] 10.6 Verify duplicate and concurrent submissions.
 -   [~] 10.7 Verify history and legacy compatibility.
 -   [~] 10.8 Reviewer: see only authorized employees and review a
@@ -709,14 +853,15 @@ Critical item below is checked.
 -   [~] Floor Manager checklist flow tested end to end.
 -   [x] Draft save/resume tested in development.
 -   [x] Submission tested against isolated local standalone MongoDB.
--   [~] Backend scoring and Pass/Fail tested, including exactly 80%.
+-   [x] Backend scoring and Pass/Fail tested, including exactly 80%.
 -   [~] Assessment history verified, including legacy compatibility
     where required.
 -   [~] Reviewer approval and return/resubmission tested, if these are
     in first-release scope.
--   [!] Trusted PeopleStrong identity mapping/SSO implemented and
-    verified.
--   [~] ClickHouse employee eligibility and designation checks verified.
+-   [-] PeopleStrong identity/SSO integration is deferred until after
+    the standalone release.
+-   [-] ClickHouse synchronization and employee-authority integration is
+    deferred until after the standalone release.
 -   [x] Role-based access tested with multiple development synthetic roles.
 -   [ ] No known critical security issue remains.
 -   [ ] Production secrets and configuration are secured.
@@ -765,9 +910,17 @@ Update this section after each verified task.
                                                   conditional update;
                                                   automated local DB tests
 
-  Scoring and Pass/Fail   \[~\]                   Server logic exists;
-                                                  3 tests need the test
-                                                  fixture confirmation field
+  Scoring and Pass/Fail   \[x\]                   Server logic and
+                                                  fail-safe fixture guard
+                                                  verified; 76 backend tests
+                                                  pass
+
+  Standalone role         \[x\]                   Atomic single-document
+  administration                                  grant/revoke/permission
+                                                  writes; standalone tests
+                                                  pass; projections and
+                                                  session invalidation are
+                                                  separate follow-up writes
 
   Assessment history      \[~\]                   Embedded and legacy
                                                   storage verified; unified
@@ -789,26 +942,35 @@ Update this section after each verified task.
   verification                                    mocked tests; live
                                                   production verification incomplete
 
-  PeopleStrong            \[!\]                   Official integration
-  identity/SSO                                    details and
-                                                  implementation required
+  PeopleStrong            \[-\]                   Deferred until after
+  identity/SSO                                    standalone release
 
-  Security hardening      \[~\]                   Development sessions,
-                                                  CSRF and authorization
-                                                  verified; production hardening
+  Security hardening      \[~\]                   Standalone password login,
+                                                  secure cookie flags,
+                                                  CSRF/Origin and auth tests
+                                                  verified; deployment review
                                                   remains
 
-  End-to-end acceptance   \[~\]                   API/integration tests
-                                                  exist; no browser/UAT/E2E
-                                                  acceptance run
+  End-to-end acceptance   \[~\]                   Auth login/refresh/logout
+                                                  browser-tested locally;
+                                                  business workflow/UAT still
+                                                  remains
 
-  Production              \[!\]                   V-Mart IT hosting,
-  infrastructure                                  MongoDB, ClickHouse,
-                                                  DNS/HTTPS decisions required
+  Standalone Super Admin  \[~\]                   Transition script and
+  and account management                          isolated tests pass; the
+                                                  real local account is not
+                                                  yet created; employee
+                                                  management/manual assignment
+                                                  remain
 
-  Production deployment   \[!\]                   Blocked by PeopleStrong,
-                                                  ClickHouse, infrastructure
-                                                  and sign-off dependencies
+  Production              \[!\]                   Hosting, MongoDB,
+  infrastructure                                  DNS/HTTPS and sign-off
+                                                  decisions required
+
+  Production deployment   \[~\]                   Standalone authentication
+                                                  implemented; employee
+                                                  accounts/assignment and
+                                                  hosting setup remain
   -----------------------------------------------------------------------
 
 ## Completion percentage policy
@@ -856,9 +1018,30 @@ development task:
 
 ## Immediate next action
 
-**Stage 8 / Task 8B.1: Obtain the official PeopleStrong SSO/API integration
-details and approved employee identity claim mapping from V-Mart IT.**
+**Before Stage 1 Task 1.4:** after explicit approval, complete the local
+backup/configuration and transition steps in Stage 7C, then verify the
+new standalone account. Do not run that command as part of this coding
+task.
 
-This is the shortest critical external dependency that currently blocks
-trusted production identity. Before it is resolved, do not implement
-invented endpoints or enable production authentication.
+**Recommended next implementation task:** Stage 1 Task 1.4 — implement
+Super Admin employee account management, after the operator has created
+and verified the separate local administrator account.
+
+**Remaining critical work, in order:**
+1. Complete the approval-gated local transition and standalone-login
+   verification in Stage 7C.
+2. Task 1.4: implement Super Admin employee account management.
+3. Task 1.5: implement employee onboarding and secure password setup.
+4. Task 1.6: implement authoritative manager/reviewer mapping.
+5. Task 1.7: implement manual OJT assignment.
+6. Complete production identity, infrastructure, backup/recovery and
+   business acceptance gates before any production rollout.
+
+**External dependencies:** V-Mart IT/security must approve the real
+administrator identity and secure credential handover; provide the
+official PeopleStrong integration protocol, trusted identity claims and
+callback/security requirements; provide authoritative employee,
+organisation and manager data through approved sources; and approve
+production Super Admin provisioning, MongoDB backup/recovery, hosting,
+DNS/HTTPS, proxy/cookie and deployment configuration. Do not invent
+PeopleStrong endpoints or schemas.

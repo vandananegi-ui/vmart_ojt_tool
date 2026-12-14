@@ -225,9 +225,9 @@ function reportRows(assignments, templateById) {
   })
 }
 
-export function createConversionChecklistRouter({ mockAuthEnabled, idleMs }) {
+export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secureCookies = false }) {
   const router = Router()
-  const authenticate = requireAuthentication({ enabled: mockAuthEnabled, idleMs })
+  const authenticate = requireAuthentication({ enabled: mockAuthEnabled, idleMs, secureCookies })
 
   router.get('/', authenticate, requirePermission('training.content.manage'), async (_request, response) => {
     try {

@@ -1,7 +1,7 @@
 import AppUser from '../models/AppUser.js'
 import AuthSession from '../models/AuthSession.js'
 import { writeAudit } from './audit.js'
-import { cookieValue, csrfTokenMatches, CSRF_COOKIE, hashValue, SESSION_COOKIE, setSessionCookies, touchSession } from './session.js'
+import { cookieValue, csrfTokenMatches, hashValue, sessionCookieNames, setSessionCookies, touchSession } from './session.js'
 
 const loopbackAddresses = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
@@ -14,6 +14,13 @@ function isSameOriginLoopbackRequest(request) {
   const frontendOrigin = request.app?.locals?.devFrontendOrigin
   const origin = request.get('origin')
   return isLoopbackRequest(request) && (origin === expectedOrigin || (frontendOrigin && origin === frontendOrigin))
+}
+
+function isTrustedOriginRequest(request, frontendOrigin) {
+  const origin = request.get('origin')
+  if (!origin) return false
+  if (frontendOrigin && origin === frontendOrigin) return true
+  return isSameOriginLoopbackRequest(request)
 }
 
 async function deny(request, response, reasonCode, statusCode, eventType = 'access_denied', details = {}) {
@@ -32,18 +39,14 @@ async function deny(request, response, reasonCode, statusCode, eventType = 'acce
   response.status(statusCode).json({ error: statusCode === 503 ? 'Authentication is unavailable.' : 'Access denied.' })
 }
 
-export function requireAuthentication({ enabled, idleMs }) {
+export function requireAuthentication({ enabled, idleMs, secureCookies = false }) {
   return async function authenticate(request, response, next) {
     if (!enabled) {
       response.status(503).json({ error: 'Authentication is not configured.' })
       return
     }
-    if (!isLoopbackRequest(request)) {
-      await deny(request, response, 'mock_auth_non_loopback', 403)
-      return
-    }
-
-    const rawSessionToken = cookieValue(request, SESSION_COOKIE)
+    const cookieNames = sessionCookieNames(secureCookies)
+    const rawSessionToken = cookieValue(request, cookieNames.session)
     if (!rawSessionToken) {
       await deny(request, response, 'session_missing', 401)
       return
@@ -53,6 +56,11 @@ export function requireAuthentication({ enabled, idleMs }) {
       const session = await AuthSession.findOne({ tokenHash: hashValue(rawSessionToken), revokedAt: null }).select('+csrfTokenHash')
       if (!session) {
         await deny(request, response, 'session_invalid', 401)
+        return
+      }
+
+      if (session.authenticationMethod === 'development-mock' && !isLoopbackRequest(request)) {
+        await deny(request, response, 'mock_auth_non_loopback', 403)
         return
       }
 
@@ -74,13 +82,14 @@ export function requireAuthentication({ enabled, idleMs }) {
 
       request.auth = { user, session }
       const idleExpiresAt = await touchSession(session, { now, idleMs })
-      const csrfToken = cookieValue(request, CSRF_COOKIE)
+      const csrfToken = cookieValue(request, cookieNames.csrf)
       if (csrfToken) {
         const expiresAt = new Date(Math.min(idleExpiresAt.getTime(), session.absoluteExpiresAt.getTime()))
         setSessionCookies(response, {
           sessionToken: rawSessionToken,
           csrfToken,
           maxAgeSeconds: Math.max(1, (expiresAt.getTime() - Date.now()) / 1000),
+          secure: secureCookies,
         })
       }
       next()
@@ -98,14 +107,26 @@ export function requireLocalOrigin(request, response, next) {
   next()
 }
 
+export function requireTrustedOrigin(frontendOrigin) {
+  return function trustedOrigin(request, response, next) {
+    if (!isTrustedOriginRequest(request, frontendOrigin)) {
+      void deny(request, response, 'origin_rejected', 403)
+      return
+    }
+    next()
+  }
+}
+
 export function requireCsrf(request, response, next) {
   const headerToken = request.get('x-csrf-token')
-  const cookieToken = cookieValue(request, CSRF_COOKIE)
+  const secureCookies = request.app?.locals?.secureAuthCookies === true
+  const frontendOrigin = request.app?.locals?.frontendOrigin
+  const cookieToken = cookieValue(request, sessionCookieNames(secureCookies).csrf)
   const headerMatchesCookie = typeof headerToken === 'string'
     && typeof cookieToken === 'string'
     && Buffer.from(headerToken).equals(Buffer.from(cookieToken))
 
-  if (!isSameOriginLoopbackRequest(request)
+  if (!isTrustedOriginRequest(request, frontendOrigin)
     || !headerMatchesCookie
     || !csrfTokenMatches(headerToken, request.auth.session.csrfTokenHash)) {
     void deny(request, response, 'csrf_or_origin_rejected', 403, 'access_denied', { subjectEmployeeKey: request.auth.user.employeeKey })

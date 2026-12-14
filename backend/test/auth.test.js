@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { PassThrough, Writable } from 'node:stream'
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
 import mongoose from 'mongoose'
-import { resolveMockAuthEnabled } from '../src/config/env.js'
+import { resolveMockAuthEnabled, resolveStandaloneAuthConfig } from '../src/config/env.js'
 import { createApp } from '../src/app.js'
 import AppUser from '../src/models/AppUser.js'
+import BootstrapState from '../src/models/BootstrapState.js'
 import AuditLog from '../src/models/AuditLog.js'
 import AuthSession from '../src/models/AuthSession.js'
+import LoginAttempt from '../src/models/LoginAttempt.js'
 import RoleAssignment from '../src/models/RoleAssignment.js'
 import RoleAssignmentEvent from '../src/models/RoleAssignmentEvent.js'
 import RoleDefinition from '../src/models/RoleDefinition.js'
@@ -14,15 +17,22 @@ import ConversionChecklistTemplate from '../src/models/ConversionChecklistTempla
 import ConversionOjtAssignment from '../src/models/ConversionOjtAssignment.js'
 import ConversionOjtSubmission from '../src/models/ConversionOjtSubmission.js'
 import { invalidateEmployeeSessions } from '../src/security/sessionInvalidation.js'
-import { mongoTransactionsAvailable } from '../src/security/adminTransactions.js'
 import { mockRoleDefinitions } from '../src/dev/roleCatalog.js'
 import { provisionDevelopmentSuperAdmin } from '../src/dev/mockProvisioning.js'
+import { hashPassword, verifyPassword } from '../src/security/passwords.js'
+import {
+  LOCAL_TRANSITION_KEY,
+  performLocalSuperAdminTransition,
+  promptHiddenSecret,
+  validateLocalTransitionConfiguration,
+} from '../scripts/createLocalSuperAdmin.js'
 
 const testUri = 'mongodb://127.0.0.1:27017/vmart_digital_ojt_auth_test'
-const allModels = [AppUser, AuditLog, AuthSession, RoleAssignment, RoleAssignmentEvent, RoleDefinition, ConversionChecklistTemplate, ConversionOjtAssignment, ConversionOjtSubmission]
+const allModels = [AppUser, BootstrapState, AuditLog, AuthSession, LoginAttempt, RoleAssignment, RoleAssignmentEvent, RoleDefinition, ConversionChecklistTemplate, ConversionOjtAssignment, ConversionOjtSubmission]
 let server
 let baseUrl
-let transactionsAvailable
+let standaloneServer
+let standaloneBaseUrl
 
 function cookiePair(setCookieLine) {
   return setCookieLine.split(';', 1)[0]
@@ -63,6 +73,54 @@ async function apiRequest(path, { cookies = [], method = 'GET', body, csrf = tru
   return { response, body: await response.json() }
 }
 
+async function standaloneLogin(username, password, origin = standaloneBaseUrl) {
+  const response = await fetch(`${standaloneBaseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  })
+  return { response, body: await response.json(), cookies: readCookies(response) }
+}
+
+async function standaloneRequest(path, { cookies = [], method = 'GET', body } = {}) {
+  const headers = { origin: standaloneBaseUrl }
+  if (cookies.length) headers.cookie = cookies.join('; ')
+  if (body !== undefined) headers['content-type'] = 'application/json'
+  if (method !== 'GET') {
+    const token = getCookie(cookies, 'vmart_dev_csrf')
+    if (token) headers['x-csrf-token'] = decodeURIComponent(token)
+  }
+  const response = await fetch(`${standaloneBaseUrl}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  return { response, body: await response.json() }
+}
+
+async function createStandaloneUser({ employeeKey = 'EMP-LOGIN-001', password = 'correct-horse-battery-staple', status = 'active' } = {}) {
+  const user = await AppUser.create({
+    employeeKey,
+    identityLinks: [{ issuer: 'urn:vmart:standalone-password', subject: employeeKey }],
+    displayName: 'Test Employee',
+    designation: 'Associate',
+    passwordHash: await hashPassword(password),
+    status,
+  })
+  const role = mockRoleDefinitions.find(({ code }) => code === 'associate')
+  await RoleDefinition.updateOne({ code: role.code }, { $setOnInsert: role }, { upsert: true })
+  await RoleAssignment.create({
+    employeeKey,
+    roleCode: 'associate',
+    scope: { type: 'self', id: employeeKey },
+    grantSource: 'explicit-admin',
+    status: 'active',
+    grantedByEmployeeKey: 'TEST-HARNESS',
+    reason: 'Standalone authentication test fixture.',
+  })
+  return user
+}
+
 async function grantAuditReadForTest(identityKey = 'associate-self') {
   const session = await login(identityKey)
   assert.equal(session.response.status, 200)
@@ -95,13 +153,16 @@ async function createConversionTemplate(designation, items = [{ itemKey: 'sample
     sections: designation === 'associate' ? [{ name: 'Before Shift', order: 1, items }] : [],
     items: designation === 'floor_manager' ? items : [],
     marksVisibleToLearner: false,
+    scoredObservationCountConfirmed: true,
   })
 }
 
 describe('development authentication and authorization foundation', () => {
   before(async () => {
     await mongoose.connect(testUri, { serverSelectionTimeoutMS: 4000 })
-    transactionsAvailable = await mongoTransactionsAvailable()
+    const topology = await mongoose.connection.db.admin().command({ hello: 1 })
+    assert.equal(topology.setName, undefined, 'tests must use standalone MongoDB, not a replica set')
+    assert.notEqual(topology.msg, 'isdbgrid', 'tests must use standalone MongoDB, not a sharded cluster')
     for (const model of allModels) await model.syncIndexes()
     const app = createApp({ nodeEnv: 'development', mockAuthEnabled: true })
     server = app.listen(0, '127.0.0.1')
@@ -110,6 +171,13 @@ describe('development authentication and authorization foundation', () => {
       server.once('error', reject)
     })
     baseUrl = `http://127.0.0.1:${server.address().port}`
+    const standaloneApp = createApp({ nodeEnv: 'development', standaloneAuthEnabled: true })
+    standaloneServer = standaloneApp.listen(0, '127.0.0.1')
+    await new Promise((resolve, reject) => {
+      standaloneServer.once('listening', resolve)
+      standaloneServer.once('error', reject)
+    })
+    standaloneBaseUrl = `http://127.0.0.1:${standaloneServer.address().port}`
   })
 
   beforeEach(async () => {
@@ -122,6 +190,7 @@ describe('development authentication and authorization foundation', () => {
 
   after(async () => {
     if (server?.listening) await new Promise((resolve) => server.close(resolve))
+    if (standaloneServer?.listening) await new Promise((resolve) => standaloneServer.close(resolve))
     await mongoose.connection.dropDatabase()
     await mongoose.disconnect()
   })
@@ -132,6 +201,154 @@ describe('development authentication and authorization foundation', () => {
     assert.equal(resolveMockAuthEnabled('development', 'true'), true)
     assert.throws(() => resolveMockAuthEnabled('production', 'true'), /only be enabled when NODE_ENV is development/)
     assert.throws(() => createApp({ nodeEnv: 'production', mockAuthEnabled: true }), /only be enabled when NODE_ENV is development/)
+  })
+
+  it('requires an HTTPS frontend origin for production standalone authentication', () => {
+    assert.deepEqual(resolveStandaloneAuthConfig('development', 'false'), { enabled: false, frontendOrigin: null })
+    assert.deepEqual(resolveStandaloneAuthConfig('development', 'true'), { enabled: true, frontendOrigin: null })
+    assert.throws(() => resolveStandaloneAuthConfig('production', 'true'), /FRONTEND_ORIGIN must be configured/)
+    assert.throws(() => resolveStandaloneAuthConfig('production', 'false'), /STANDALONE_AUTH_ENABLED must be true/)
+    assert.throws(() => resolveStandaloneAuthConfig('production', 'true', 'http://ojt.example.test'), /must use HTTPS/)
+    assert.deepEqual(resolveStandaloneAuthConfig('production', 'true', 'https://ojt.example.test'), {
+      enabled: true,
+      frontendOrigin: 'https://ojt.example.test',
+    })
+    assert.throws(() => createApp({ nodeEnv: 'production' }), /Standalone authentication must be enabled/)
+  })
+
+  it('authenticates standalone users with stored password hashes and supports session restore and logout', async () => {
+    const user = await createStandaloneUser()
+    const stored = await AppUser.findById(user._id).select('+passwordHash')
+    assert.notEqual(stored.passwordHash, 'correct-horse-battery-staple')
+    assert.equal(await verifyPassword('correct-horse-battery-staple', stored.passwordHash), true)
+    assert.equal((await AppUser.findById(user._id).lean()).passwordHash, undefined)
+
+    const loginResult = await standaloneLogin('emp-login-001', 'correct-horse-battery-staple')
+    assert.equal(loginResult.response.status, 200)
+    assert.equal(loginResult.body.authenticationMode, 'standalone-password')
+    assert.ok(getCookie(loginResult.cookies, 'vmart_dev_session'))
+    const session = await AuthSession.findOne({ employeeKey: user.employeeKey })
+    assert.equal(session.authenticationMethod, 'standalone-password')
+
+    const profile = await standaloneRequest('/api/auth/me', { cookies: loginResult.cookies })
+    assert.equal(profile.response.status, 200)
+    assert.equal(profile.body.employeeKey, user.employeeKey)
+    assert.equal(profile.body.displayName, 'Test Employee')
+    assert.equal(profile.body.syntheticIdentity, false)
+    const access = await standaloneRequest('/api/auth/access', { cookies: loginResult.cookies })
+    assert.equal(access.response.status, 200)
+    assert.deepEqual(access.body.roles.map(({ roleCode }) => roleCode), ['associate'])
+
+    const logout = await standaloneRequest('/api/auth/logout', { cookies: loginResult.cookies, method: 'POST' })
+    assert.equal(logout.response.status, 200)
+    assert.ok((await AuthSession.findById(session._id)).revokedAt)
+    const afterLogout = await standaloneRequest('/api/auth/me', { cookies: loginResult.cookies })
+    assert.equal(afterLogout.response.status, 401)
+  })
+
+  it('uses the same credential error for incorrect, inactive, and unknown accounts', async () => {
+    await createStandaloneUser()
+    await createStandaloneUser({ employeeKey: 'EMP-INACTIVE-001', status: 'disabled' })
+
+    const incorrect = await standaloneLogin('EMP-LOGIN-001', 'wrong-password-value')
+    const inactive = await standaloneLogin('EMP-INACTIVE-001', 'correct-horse-battery-staple')
+    const unknown = await standaloneLogin('EMP-UNKNOWN-001', 'wrong-password-value')
+    assert.equal(incorrect.response.status, 401)
+    assert.equal(inactive.response.status, 401)
+    assert.equal(unknown.response.status, 401)
+    assert.equal(incorrect.body.error, inactive.body.error)
+    assert.equal(incorrect.body.error, unknown.body.error)
+    assert.equal(await AuthSession.countDocuments({}), 0)
+  })
+
+  it('limits repeated failed standalone logins and does not permit self-registration or role injection', async () => {
+    const secret = 'correct-horse-battery-staple'
+    await createStandaloneUser({ password: secret })
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const failed = await standaloneLogin('EMP-LOGIN-001', 'invalid-password')
+      assert.equal(failed.response.status, 401)
+    }
+    const locked = await standaloneLogin('EMP-LOGIN-001', secret)
+    assert.equal(locked.response.status, 401)
+    const registration = await standaloneLogin('UNPROVISIONED-001', secret)
+    assert.equal(registration.response.status, 401)
+    const injected = await fetch(`${standaloneBaseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { origin: standaloneBaseUrl, 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'UNPROVISIONED-002', password: secret, role: 'super-admin' }),
+    })
+    assert.equal(injected.status, 401)
+    assert.equal(await AppUser.countDocuments({ employeeKey: 'UNPROVISIONED-001' }), 0)
+    assert.equal(await AppUser.countDocuments({ employeeKey: 'UNPROVISIONED-002' }), 0)
+    assert.equal(await RoleAssignment.countDocuments({ roleCode: 'super-admin' }), 0)
+  })
+
+  it('sets secure production cookies and never exposes the development mock login', async () => {
+    await createStandaloneUser()
+    const productionApp = createApp({
+      nodeEnv: 'production',
+      standaloneAuthEnabled: true,
+      frontendOrigin: 'https://ojt.example.test',
+    })
+    const productionServer = productionApp.listen(0, '127.0.0.1')
+    await new Promise((resolve, reject) => {
+      productionServer.once('listening', resolve)
+      productionServer.once('error', reject)
+    })
+    try {
+      const origin = 'https://ojt.example.test'
+      const response = await fetch(`http://127.0.0.1:${productionServer.address().port}/api/auth/login`, {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'EMP-LOGIN-001', password: 'correct-horse-battery-staple' }),
+      })
+      assert.equal(response.status, 200)
+      const cookies = response.headers.getSetCookie()
+      assert.ok(cookies.some((cookie) => cookie.startsWith('__Host-vmart_session=') && /; Secure/.test(cookie) && /; HttpOnly/.test(cookie)))
+      assert.ok(cookies.some((cookie) => cookie.startsWith('__Host-vmart_csrf=') && /; Secure/.test(cookie)))
+      const mockResponse = await fetch(`http://127.0.0.1:${productionServer.address().port}/api/auth/mock`, {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ identityKey: 'associate-self' }),
+      })
+      assert.equal(mockResponse.status, 404)
+    } finally {
+      await new Promise((resolve) => productionServer.close(resolve))
+    }
+  })
+
+  it('provisions the initial Super Admin once through the operator bootstrap command', async () => {
+    const password = 'bootstrap-password-that-is-long'
+    const command = [process.execPath, ['scripts/bootstrapSuperAdmin.js']]
+    const environment = {
+      ...process.env,
+      MONGODB_URI: testUri,
+      PORT: '3000',
+      NODE_ENV: 'test',
+      MOCK_AUTH_ENABLED: 'false',
+      STANDALONE_AUTH_ENABLED: 'true',
+      INITIAL_SUPER_ADMIN_USERNAME: 'BOOTSTRAP-ADMIN-001',
+      INITIAL_SUPER_ADMIN_PASSWORD: password,
+      INITIAL_SUPER_ADMIN_DISPLAY_NAME: 'Bootstrap Administrator',
+    }
+    const run = () => spawnSync(command[0], command[1], {
+      cwd: new URL('..', import.meta.url),
+      env: environment,
+      encoding: 'utf8',
+      timeout: 30000,
+    })
+    const first = run()
+    assert.equal(first.status, 0, first.stderr)
+    assert.doesNotMatch(first.stdout + first.stderr, new RegExp(password))
+    const admin = await AppUser.findOne({ employeeKey: 'BOOTSTRAP-ADMIN-001' }).select('+passwordHash')
+    assert.ok(admin.passwordHash)
+    assert.equal(await verifyPassword(password, admin.passwordHash), true)
+    assert.ok(await RoleAssignment.exists({ employeeKey: admin.employeeKey, roleCode: 'super-admin', status: 'active' }))
+
+    const second = run()
+    assert.notEqual(second.status, 0)
+    assert.doesNotMatch(second.stdout + second.stderr, new RegExp(password))
+    assert.equal(await AppUser.countDocuments({ employeeKey: 'BOOTSTRAP-ADMIN-001' }), 1)
   })
 
   it('does not expose mock or protected test endpoints when mock mode is disabled', async () => {
@@ -409,13 +626,6 @@ describe('development authentication and authorization foundation', () => {
     }
 
     let result = await apiRequest('/api/admin/role-assignments', { method: 'POST', cookies: admin.cookies, body: grantBody })
-    if (!transactionsAvailable) {
-      assert.equal(result.response.status, 503)
-      assert.equal(await RoleAssignment.countDocuments({ employeeKey, roleCode: 'associate', status: 'active' }), 0)
-      assert.equal(await RoleAssignmentEvent.countDocuments({ employeeKey, roleCode: 'associate' }), 0)
-      assert.equal(await AuditLog.countDocuments({ eventType: 'role_granted', subjectEmployeeKey: employeeKey, reasonCode: 'explicit_admin_grant' }), 0)
-      return
-    }
     assert.equal(result.response.status, 201)
     const assignmentId = result.body.assignment.id
     result = await apiRequest('/api/admin/role-assignments', { method: 'POST', cookies: admin.cookies, body: grantBody })
@@ -435,38 +645,191 @@ describe('development authentication and authorization foundation', () => {
     assert.equal(afterRevocation.response.status, 401)
   })
 
-  it('fails closed without MongoDB transactions before grant, revoke, or L&D permission writes', { skip: transactionsAvailable }, async () => {
+  it('performs role and permission writes without opening MongoDB sessions', async () => {
     const { session: admin } = await grantAuditReadForTest()
     const target = await login('floor-manager-self')
     const employeeKey = target.body.user.employeeKey
     const existingAssignment = await RoleAssignment.findOne({ employeeKey, roleCode: 'floor-manager', status: 'active' })
     assert.ok(existingAssignment)
+    const originalStartSession = mongoose.startSession
+    mongoose.startSession = async () => { throw new Error('Role administration must not open MongoDB sessions.') }
+    try {
+      let result = await apiRequest('/api/admin/role-assignments', {
+        method: 'POST', cookies: admin.cookies,
+        body: { employeeKey, roleCode: 'associate', scope: { type: 'self', id: employeeKey }, reason: 'Standalone role grant.' },
+      })
+      assert.equal(result.response.status, 201)
+      assert.equal(await RoleAssignment.countDocuments({ employeeKey, roleCode: 'associate', status: 'active' }), 1)
 
-    let result = await apiRequest('/api/admin/role-assignments', {
-      method: 'POST', cookies: admin.cookies,
-      body: { employeeKey, roleCode: 'associate', scope: { type: 'self', id: employeeKey }, reason: 'Transaction test grant.' },
-    })
-    assert.equal(result.response.status, 503)
+      result = await apiRequest(`/api/admin/role-assignments/${existingAssignment._id}`, {
+        method: 'DELETE', cookies: admin.cookies, body: { reason: 'Standalone role revocation.' },
+      })
+      assert.equal(result.response.status, 200)
+      assert.equal((await RoleAssignment.findById(existingAssignment._id)).status, 'revoked')
+      assert.ok(await AuditLog.exists({ eventType: 'role_revoked', subjectEmployeeKey: employeeKey, reasonCode: 'explicit_admin_revocation' }))
+      assert.equal((await apiRequest('/api/dev/protected/me', { cookies: target.cookies })).response.status, 401)
+
+      const before = await RoleDefinition.findOne({ code: 'ld-admin' }).lean()
+      result = await apiRequest('/api/admin/roles/ld-admin/training-permissions', {
+        method: 'PUT', cookies: admin.cookies,
+        body: { permissions: [], reason: 'Standalone permission update.' },
+      })
+      assert.equal(result.response.status, 200)
+      const after = await RoleDefinition.findOne({ code: 'ld-admin' }).lean()
+      assert.deepEqual(after.permissions.filter((permission) => permission.startsWith('training.')), [])
+      assert.equal(after.permissions.some((permission) => permission.startsWith('platform.')), false)
+      assert.equal(after.version, before.version + 1)
+      assert.equal(after.permissionHistory.length, before.permissionHistory.length + 1)
+      assert.ok(await AuditLog.exists({ eventType: 'role_permissions_updated', roleCode: 'ld-admin' }))
+    } finally {
+      mongoose.startSession = originalStartSession
+    }
+  })
+
+  it('serializes simultaneous duplicate grants and revocations with atomic writes', async () => {
+    const { session: admin } = await grantAuditReadForTest()
+    const target = await login('floor-manager-self')
+    const employeeKey = target.body.user.employeeKey
+    const body = {
+      employeeKey,
+      roleCode: 'associate',
+      scope: { type: 'self', id: employeeKey },
+      reason: 'Concurrent role assignment test.',
+    }
+    const grants = await Promise.all([
+      apiRequest('/api/admin/role-assignments', { method: 'POST', cookies: admin.cookies, body }),
+      apiRequest('/api/admin/role-assignments', { method: 'POST', cookies: admin.cookies, body }),
+    ])
+    assert.deepEqual(grants.map(({ response }) => response.status).sort(), [201, 409])
+    assert.equal(await RoleAssignment.countDocuments({ employeeKey, roleCode: 'associate', status: 'active' }), 1)
+    const assignmentId = grants.find(({ response }) => response.status === 201).body.assignment.id
+
+    const revocations = await Promise.all([
+      apiRequest(`/api/admin/role-assignments/${assignmentId}`, {
+        method: 'DELETE', cookies: admin.cookies, body: { reason: 'Concurrent revocation test.' },
+      }),
+      apiRequest(`/api/admin/role-assignments/${assignmentId}`, {
+        method: 'DELETE', cookies: admin.cookies, body: { reason: 'Concurrent revocation test.' },
+      }),
+    ])
+    assert.equal(revocations.filter(({ response }) => response.status === 200).length, 1)
+    assert.ok(revocations.some(({ response }) => [404, 409].includes(response.status)))
     assert.equal(await RoleAssignment.countDocuments({ employeeKey, roleCode: 'associate', status: 'active' }), 0)
+    const assignment = await RoleAssignment.findById(assignmentId).lean()
+    assert.deepEqual(assignment.history.map(({ action }) => action), ['granted', 'revoked'])
+  })
 
-    result = await apiRequest(`/api/admin/role-assignments/${existingAssignment._id}`, {
-      method: 'DELETE', cookies: admin.cookies, body: { reason: 'Transaction test revoke.' },
-    })
+  it('reports session-invalidation failure while current role records still deny revoked access', async () => {
+    const { session: admin } = await grantAuditReadForTest()
+    const target = await login('floor-manager-self')
+    const employeeKey = target.body.user.employeeKey
+    const assignment = await RoleAssignment.findOne({ employeeKey, roleCode: 'floor-manager', status: 'active' })
+    assert.ok(assignment)
+    const originalUpdateMany = AuthSession.updateMany
+    AuthSession.updateMany = async () => { throw new Error('Injected session invalidation failure.') }
+    let result
+    try {
+      result = await apiRequest(`/api/admin/role-assignments/${assignment._id}`, {
+        method: 'DELETE',
+        cookies: admin.cookies,
+        body: { reason: 'Session invalidation failure test.' },
+      })
+    } finally {
+      AuthSession.updateMany = originalUpdateMany
+    }
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.sessionsInvalidated, false)
+    assert.equal((await RoleAssignment.findById(assignment._id)).status, 'revoked')
+    result = await apiRequest('/api/dev/protected/access', { cookies: target.cookies })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.roles.some(({ roleCode, scope }) => (
+      roleCode === 'floor-manager' && scope.type === assignment.scope.type && scope.id === assignment.scope.id
+    )), false)
+  })
+
+  it('serves canonical role history when audit and history projections fail', async () => {
+    const { session: admin } = await grantAuditReadForTest()
+    const target = await login('floor-manager-self')
+    const employeeKey = target.body.user.employeeKey
+    const originalAuditUpdateOne = AuditLog.updateOne
+    const originalHistoryUpdateOne = RoleAssignmentEvent.updateOne
+    AuditLog.updateOne = async () => { throw new Error('Injected audit projection failure.') }
+    RoleAssignmentEvent.updateOne = async () => { throw new Error('Injected history projection failure.') }
+    let result
+    try {
+      result = await apiRequest('/api/admin/role-assignments', {
+        method: 'POST', cookies: admin.cookies,
+        body: {
+          employeeKey,
+          roleCode: 'associate',
+          scope: { type: 'self', id: employeeKey },
+          reason: 'Canonical history fallback test.',
+        },
+      })
+    } finally {
+      AuditLog.updateOne = originalAuditUpdateOne
+      RoleAssignmentEvent.updateOne = originalHistoryUpdateOne
+    }
+    assert.equal(result.response.status, 201)
+    assert.equal(result.body.auditPersisted, false)
+    assert.equal(result.body.historyProjectionPersisted, false)
+
+    result = await apiRequest(`/api/admin/users/${employeeKey}/role-history`, { cookies: admin.cookies })
+    assert.equal(result.response.status, 200)
+    assert.ok(result.body.items.some(({ action, reason }) => action === 'granted' && reason === 'Canonical history fallback test.'))
+    result = await apiRequest('/api/admin/audit-history', { cookies: admin.cookies })
+    assert.equal(result.response.status, 200)
+    assert.ok(result.body.items.some(({ eventType, reasonCode }) => eventType === 'role_granted' && reasonCode === 'explicit_admin_grant'))
+  })
+
+  it('leaves authorization and history unchanged when the atomic role write fails', async () => {
+    const { session: admin } = await grantAuditReadForTest()
+    const target = await login('floor-manager-self')
+    const employeeKey = target.body.user.employeeKey
+    const initialHistoryCount = await RoleAssignmentEvent.countDocuments({ employeeKey, roleCode: 'associate' })
+    const initialAuditCount = await AuditLog.countDocuments({ eventType: 'role_granted', subjectEmployeeKey: employeeKey })
+    const originalCreate = RoleAssignment.create
+    RoleAssignment.create = async () => { throw new Error('Injected role assignment write failure.') }
+    let result
+    try {
+      result = await apiRequest('/api/admin/role-assignments', {
+        method: 'POST', cookies: admin.cookies,
+        body: {
+          employeeKey,
+          roleCode: 'associate',
+          scope: { type: 'self', id: employeeKey },
+          reason: 'Failed atomic role write test.',
+        },
+      })
+    } finally {
+      RoleAssignment.create = originalCreate
+    }
     assert.equal(result.response.status, 503)
-    assert.equal((await RoleAssignment.findById(existingAssignment._id)).status, 'active')
-    assert.equal(await AuditLog.countDocuments({ eventType: 'role_revoked', subjectEmployeeKey: employeeKey, reasonCode: 'explicit_admin_revocation' }), 0)
-    assert.equal((await apiRequest('/api/dev/protected/me', { cookies: target.cookies })).response.status, 200)
+    assert.equal(await RoleAssignment.countDocuments({ employeeKey, roleCode: 'associate' }), 0)
+    assert.equal(await RoleAssignmentEvent.countDocuments({ employeeKey, roleCode: 'associate' }), initialHistoryCount)
+    assert.equal(await AuditLog.countDocuments({ eventType: 'role_granted', subjectEmployeeKey: employeeKey }), initialAuditCount)
+  })
 
+  it('leaves L&D permissions and revision history unchanged when the version compare-and-set loses', async () => {
+    const { session: admin } = await grantAuditReadForTest()
     const before = await RoleDefinition.findOne({ code: 'ld-admin' }).lean()
-    result = await apiRequest('/api/admin/roles/ld-admin/training-permissions', {
-      method: 'PUT', cookies: admin.cookies,
-      body: { permissions: [], reason: 'Transaction test permission update.' },
-    })
-    assert.equal(result.response.status, 503)
+    const originalFindOneAndUpdate = RoleDefinition.findOneAndUpdate
+    RoleDefinition.findOneAndUpdate = async () => null
+    let result
+    try {
+      result = await apiRequest('/api/admin/roles/ld-admin/training-permissions', {
+        method: 'PUT',
+        cookies: admin.cookies,
+        body: { permissions: [], reason: 'Simulated concurrent permission update.' },
+      })
+    } finally {
+      RoleDefinition.findOneAndUpdate = originalFindOneAndUpdate
+    }
+    assert.equal(result.response.status, 409)
     const after = await RoleDefinition.findOne({ code: 'ld-admin' }).lean()
     assert.deepEqual(after.permissions, before.permissions)
     assert.equal(after.version, before.version)
-    assert.equal(await AuditLog.countDocuments({ eventType: 'role_permissions_updated', roleCode: 'ld-admin' }), 0)
+    assert.deepEqual(after.permissionHistory, before.permissionHistory)
   })
 
   it('rejects invalid role/scope assignments and protects the sole Super Admin', async () => {
@@ -520,6 +883,16 @@ describe('development authentication and authorization foundation', () => {
     assert.equal(result.response.status, 409)
     assert.equal((await RoleAssignment.findById(adminAssignment._id)).status, 'active')
     assert.ok(await AuditLog.exists({ eventType: 'role_denied', reasonCode: 'sole_super_admin_protected' }))
+    const simultaneousRevocations = await Promise.all([
+      apiRequest(`/api/admin/role-assignments/${adminAssignment._id}`, {
+        method: 'DELETE', cookies: admin.cookies, body: { reason: 'Concurrent sole-admin protection test.' },
+      }),
+      apiRequest(`/api/admin/role-assignments/${adminAssignment._id}`, {
+        method: 'DELETE', cookies: admin.cookies, body: { reason: 'Concurrent sole-admin protection test.' },
+      }),
+    ])
+    assert.deepEqual(simultaneousRevocations.map(({ response }) => response.status), [409, 409])
+    assert.equal(await RoleAssignment.countDocuments({ roleCode: 'super-admin', status: 'active' }), 1)
 
     result = await apiRequest('/api/admin/role-assignments', {
       method: 'POST', cookies: admin.cookies,
@@ -566,20 +939,13 @@ describe('development authentication and authorization foundation', () => {
       method: 'PUT', cookies: admin.cookies,
       body: { permissions: ['training.reports.read.organisation'], reason: 'Limit L&D to approved reports.' },
     })
-    if (!transactionsAvailable) {
-      assert.equal(result.response.status, 503)
-      const unchangedRole = await RoleDefinition.findOne({ code: 'ld-admin' }).lean()
-      assert.ok(unchangedRole.permissions.includes('platform.settings.manage'))
-      assert.equal(await AuditLog.countDocuments({ eventType: 'role_permissions_updated', roleCode: 'ld-admin' }), 0)
-    } else {
-      assert.equal(result.response.status, 200)
-      assert.equal(result.body.permissions.includes('training.content.manage'), false)
-      assert.equal(result.body.permissions.some((permission) => permission.startsWith('platform.')), false)
-      assert.ok(await AuditLog.exists({ eventType: 'role_permissions_updated', roleCode: 'ld-admin', permissionKey: 'training.content.manage' }))
-      assert.ok(await AuditLog.exists({ eventType: 'role_permissions_updated', roleCode: 'ld-admin', permissionKey: 'platform.settings.manage', reasonCode: 'platform_permission_removed_from_ld_admin' }))
-      result = await apiRequest('/api/dev/protected/me', { cookies: ldAdmin.cookies })
-      assert.equal(result.response.status, 401)
-    }
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.permissions.includes('training.content.manage'), false)
+    assert.equal(result.body.permissions.some((permission) => permission.startsWith('platform.')), false)
+    assert.ok(await AuditLog.exists({ eventType: 'role_permissions_updated', roleCode: 'ld-admin', permissionKey: 'training.content.manage' }))
+    assert.ok(await AuditLog.exists({ eventType: 'role_permissions_updated', roleCode: 'ld-admin', permissionKey: 'platform.settings.manage', reasonCode: 'platform_permission_removed_from_ld_admin' }))
+    result = await apiRequest('/api/dev/protected/me', { cookies: ldAdmin.cookies })
+    assert.equal(result.response.status, 401)
 
     result = await apiRequest('/api/admin/roles/ld-admin/training-permissions', {
       method: 'PUT', cookies: admin.cookies,
@@ -660,6 +1026,264 @@ describe('development authentication and authorization foundation', () => {
       mockAuthEnabled: true,
       mongodbUri: 'mongodb://example.invalid:27017/vmart_digital_ojt',
     }))
+  })
+
+  it('validates the local Super Admin transition target and explicit safeguards', () => {
+    const applicationUri = 'mongodb://127.0.0.1:27017/vmart_digital_ojt'
+    const validConfig = {
+      nodeEnv: 'development',
+      mongodbUri: applicationUri,
+      standaloneAuthEnabled: true,
+      optIn: true,
+    }
+
+    assert.equal(validateLocalTransitionConfiguration(validConfig).databaseName, 'vmart_digital_ojt')
+    assert.equal(validateLocalTransitionConfiguration({
+      ...validConfig,
+      mongodbUri: 'mongodb://localhost:27017/vmart_digital_ojt',
+    }).hostname, 'localhost')
+    assert.equal(validateLocalTransitionConfiguration({
+      ...validConfig,
+      mongodbUri: 'mongodb://[::1]:27017/vmart_digital_ojt',
+    }).hostname, '::1')
+    assert.throws(() => validateLocalTransitionConfiguration({
+      ...validConfig,
+      mongodbUri: testUri,
+    }), /test database/)
+    assert.throws(() => validateLocalTransitionConfiguration({
+      ...validConfig,
+      mongodbUri: 'mongodb://db.example.invalid:27017/vmart_digital_ojt',
+    }), /not an approved local host/)
+    assert.throws(() => validateLocalTransitionConfiguration({
+      ...validConfig,
+      nodeEnv: 'production',
+    }), /development mode/)
+    assert.throws(() => validateLocalTransitionConfiguration({
+      ...validConfig,
+      standaloneAuthEnabled: false,
+    }), /Enable standalone authentication/)
+    assert.throws(() => validateLocalTransitionConfiguration({
+      ...validConfig,
+      optIn: false,
+    }), /Explicit opt-in/)
+  })
+
+  it('reads a password without echoing it and restores terminal input mode', async () => {
+    const input = new PassThrough()
+    input.isTTY = true
+    let rawMode
+    input.setRawMode = (enabled) => { rawMode = enabled }
+    let outputText = ''
+    const output = new Writable({
+      write(chunk, _encoding, callback) {
+        outputText += chunk.toString()
+        callback()
+      },
+    })
+    output.isTTY = true
+
+    const passwordEntry = promptHiddenSecret('Password: ', { input, output })
+    input.write('test-only-secret\r')
+    assert.equal(await passwordEntry, 'test-only-secret')
+    assert.equal(outputText, 'Password: \n')
+    assert.equal(rawMode, false)
+    input.destroy()
+  })
+
+  it('creates a separate local Super Admin and preserves the development-mock account history and session', async () => {
+    const password = 'local-test-password-with-at-least-twelve-characters'
+    const mockAdmin = await provisionDevelopmentSuperAdmin({
+      email: 'dev-admin@example.test',
+      nodeEnv: 'development',
+      mockAuthEnabled: true,
+      mongodbUri: testUri,
+    })
+    const mockLogin = await login(mockAdmin.identityKey)
+    assert.equal(mockLogin.response.status, 200)
+
+    const mockUserBefore = await AppUser.findOne({ employeeKey: mockAdmin.employeeKey }).lean()
+    const mockAssignmentBefore = await RoleAssignment.findOne({
+      employeeKey: mockAdmin.employeeKey,
+      roleCode: 'super-admin',
+      status: 'active',
+    }).lean()
+    const mockEventIdsBefore = (await RoleAssignmentEvent.find({ assignmentId: mockAssignmentBefore._id }).select('_id').lean())
+      .map(({ _id }) => _id.toString()).sort()
+    const mockAuditIdsBefore = (await AuditLog.find({ subjectEmployeeKey: mockAdmin.employeeKey }).select('_id').lean())
+      .map(({ _id }) => _id.toString()).sort()
+    const mockSession = await AuthSession.findOne({ employeeKey: mockAdmin.employeeKey })
+    assert.ok(mockSession)
+
+    const result = await performLocalSuperAdminTransition({
+      username: 'local-operator',
+      displayName: 'Local Operator',
+      password,
+    })
+    assert.equal(result.resumed, false)
+    assert.equal(result.auditPersisted, true)
+    assert.equal(result.historyProjectionPersisted, true)
+
+    const newUser = await AppUser.findOne({ employeeKey: 'LOCAL-OPERATOR' }).select('+passwordHash').lean()
+    assert.equal(newUser.displayName, 'Local Operator')
+    assert.equal(newUser.designation, 'Local Super Admin')
+    assert.notEqual(newUser.passwordHash, password)
+    assert.equal(await verifyPassword(password, newUser.passwordHash), true)
+    assert.equal(newUser.identityLinks.some((link) => link.issuer === 'urn:vmart:standalone-password'), true)
+    const newAssignment = await RoleAssignment.findOne({
+      employeeKey: 'LOCAL-OPERATOR',
+      roleCode: 'super-admin',
+      status: 'active',
+    }).lean()
+    assert.equal(newAssignment.grantSource, 'initial-bootstrap')
+    assert.equal(newAssignment.history[0].actorEmployeeKey, 'SYSTEM:local-super-admin-transition')
+    assert.equal(newAssignment.history[0].auditEvent.reasonCode, 'local_super_admin_transition')
+    assert.equal(await AuditLog.countDocuments({ eventId: newAssignment.history[0].eventId }), 1)
+    assert.equal(await RoleAssignmentEvent.countDocuments({ eventId: newAssignment.history[0].eventId }), 1)
+    assert.equal((await BootstrapState.findOne({ key: LOCAL_TRANSITION_KEY })).status, 'completed')
+
+    const standalone = await standaloneLogin('local-operator', password)
+    assert.equal(standalone.response.status, 200)
+    assert.equal(standalone.body.authenticationMode, 'standalone-password')
+    const newProfile = await standaloneRequest('/api/auth/me', { cookies: standalone.cookies })
+    assert.equal(newProfile.response.status, 200)
+    assert.equal(newProfile.body.employeeKey, 'LOCAL-OPERATOR')
+    const existingMockSession = await apiRequest('/api/dev/protected/access', { cookies: mockLogin.cookies })
+    assert.equal(existingMockSession.response.status, 200)
+
+    const mockUserAfter = await AppUser.findOne({ employeeKey: mockAdmin.employeeKey }).lean()
+    const mockAssignmentAfter = await RoleAssignment.findById(mockAssignmentBefore._id).lean()
+    assert.deepEqual(mockUserAfter, mockUserBefore)
+    assert.deepEqual(mockAssignmentAfter, mockAssignmentBefore)
+    assert.deepEqual(
+      (await RoleAssignmentEvent.find({ assignmentId: mockAssignmentBefore._id }).select('_id').lean())
+        .map(({ _id }) => _id.toString()).sort(),
+      mockEventIdsBefore,
+    )
+    assert.deepEqual(
+      (await AuditLog.find({ subjectEmployeeKey: mockAdmin.employeeKey }).select('_id').lean())
+        .map(({ _id }) => _id.toString()).sort(),
+      mockAuditIdsBefore,
+    )
+    assert.equal((await AuthSession.findById(mockSession._id)).revokedAt, null)
+    await assert.rejects(
+      performLocalSuperAdminTransition({ username: 'local-operator', displayName: 'Local Operator', password }),
+      /already completed/,
+    )
+  })
+
+  it('refuses to overwrite a requested username or continue when an unknown Super Admin exists', async () => {
+    await provisionDevelopmentSuperAdmin({
+      email: 'dev-admin@example.test',
+      nodeEnv: 'development',
+      mockAuthEnabled: true,
+      mongodbUri: testUri,
+    })
+    const existingPassword = 'existing-local-password-with-length'
+    const existingUser = await AppUser.create({
+      employeeKey: 'LOCAL-OPERATOR',
+      identityLinks: [{ issuer: 'urn:vmart:standalone-password', subject: 'LOCAL-OPERATOR' }],
+      displayName: 'Existing User',
+      designation: 'Associate',
+      passwordHash: await hashPassword(existingPassword),
+      status: 'active',
+    })
+    await assert.rejects(performLocalSuperAdminTransition({
+      username: 'local-operator',
+      displayName: 'Local Operator',
+      password: 'new-local-password-with-length',
+    }), /will not be overwritten/)
+    assert.equal((await AppUser.findById(existingUser._id).select('+passwordHash')).displayName, 'Existing User')
+    assert.equal(await BootstrapState.countDocuments({ key: LOCAL_TRANSITION_KEY }), 0)
+
+    const unknownUser = await AppUser.create({
+      employeeKey: 'UNKNOWN-ADMIN',
+      identityLinks: [{ issuer: 'urn:vmart:standalone-password', subject: 'UNKNOWN-ADMIN' }],
+      displayName: 'Unknown Administrator',
+      designation: 'Administrator',
+      status: 'active',
+    })
+    await RoleAssignment.create({
+      employeeKey: unknownUser.employeeKey,
+      roleCode: 'super-admin',
+      scope: { type: 'platform', id: 'vmart-platform' },
+      grantSource: 'explicit-admin',
+      status: 'active',
+      grantedByEmployeeKey: 'TEST-HARNESS',
+      reason: 'Unknown Super Admin test fixture.',
+    })
+    await assert.rejects(performLocalSuperAdminTransition({
+      username: 'ANOTHER-LOCAL-OPERATOR',
+      displayName: 'Another Local Operator',
+      password: 'another-local-password-with-length',
+    }), /exactly one recognized development-mock Super Admin/)
+    assert.equal(await BootstrapState.countDocuments({ key: LOCAL_TRANSITION_KEY }), 0)
+  })
+
+  it('safely resumes after account and role creation when completion is interrupted', async () => {
+    const password = 'resume-test-password-with-at-least-twelve-characters'
+    await provisionDevelopmentSuperAdmin({
+      email: 'dev-admin@example.test',
+      nodeEnv: 'development',
+      mockAuthEnabled: true,
+      mongodbUri: testUri,
+    })
+
+    const originalFindOneAndUpdate = BootstrapState.findOneAndUpdate
+    BootstrapState.findOneAndUpdate = async () => {
+      throw new Error('Injected interruption before marker completion.')
+    }
+    try {
+      await assert.rejects(performLocalSuperAdminTransition({
+        username: 'retry-operator',
+        displayName: 'Retry Operator',
+        password,
+      }), /transition marker may be in progress/)
+    } finally {
+      BootstrapState.findOneAndUpdate = originalFindOneAndUpdate
+    }
+
+    assert.equal((await BootstrapState.findOne({ key: LOCAL_TRANSITION_KEY })).status, 'in_progress')
+    assert.equal(await AppUser.countDocuments({ employeeKey: 'RETRY-OPERATOR' }), 1)
+    assert.equal(await RoleAssignment.countDocuments({ employeeKey: 'RETRY-OPERATOR', roleCode: 'super-admin', status: 'active' }), 1)
+
+    const resumed = await performLocalSuperAdminTransition({
+      username: 'retry-operator',
+      displayName: 'Retry Operator',
+      password,
+    })
+    assert.equal(resumed.resumed, true)
+    assert.equal((await BootstrapState.findOne({ key: LOCAL_TRANSITION_KEY })).status, 'completed')
+    assert.equal(await RoleAssignment.countDocuments({ employeeKey: 'RETRY-OPERATOR', roleCode: 'super-admin', status: 'active' }), 1)
+  })
+
+  it('refuses an initial bootstrap marker and conflicting transition marker', async () => {
+    await provisionDevelopmentSuperAdmin({
+      email: 'dev-admin@example.test',
+      nodeEnv: 'development',
+      mockAuthEnabled: true,
+      mongodbUri: testUri,
+    })
+    const transition = {
+      username: 'marker-operator',
+      displayName: 'Marker Operator',
+      password: 'marker-test-password-with-at-least-twelve-characters',
+    }
+
+    await BootstrapState.create({
+      key: 'initial-super-admin',
+      employeeKey: 'ORIGINAL-BOOTSTRAP',
+      status: 'completed',
+    })
+    await assert.rejects(performLocalSuperAdminTransition(transition), /initial bootstrap marker conflicts/)
+    await BootstrapState.deleteMany({})
+
+    await BootstrapState.create({
+      key: LOCAL_TRANSITION_KEY,
+      employeeKey: 'DIFFERENT-OPERATOR',
+      status: 'in_progress',
+    })
+    await assert.rejects(performLocalSuperAdminTransition(transition), /must be resumed with the same username/)
+    assert.equal(await AppUser.countDocuments({ employeeKey: 'MARKER-OPERATOR' }), 0)
   })
 
   it('grants only the exact store, region, and zone scopes assigned to the synthetic identity', async () => {
@@ -1222,6 +1846,52 @@ describe('development authentication and authorization foundation', () => {
     })
     assert.equal(organisationReport.response.status, 200)
     assert.equal(organisationReport.body.items.length, 2)
+  })
+
+  it('blocks final approval when a template has not confirmed its scored observation count', async () => {
+    const template = await createConversionTemplate('associate')
+    await ConversionChecklistTemplate.updateOne(
+      { _id: template._id },
+      { $set: { scoredObservationCountConfirmed: false } },
+    )
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001',
+      designation: 'associate',
+      checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+
+    const associate = await login('associate-self')
+    const submitted = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies,
+      method: 'POST',
+      body: { responses: [{ itemKey: 'sample-1', rating: 'Always' }] },
+    })
+    assert.equal(submitted.response.status, 201)
+
+    const floorManager = await login('floor-manager-self')
+    const l1Decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: floorManager.cookies,
+      method: 'POST',
+      body: { decision: 'approved' },
+    })
+    assert.equal(l1Decision.response.status, 200)
+    assert.equal(l1Decision.body.nextReviewLevel, 'L2')
+
+    const storeManager = await login('store-manager-north-a')
+    const l2Decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: storeManager.cookies,
+      method: 'POST',
+      body: { decision: 'approved' },
+    })
+    assert.equal(l2Decision.response.status, 409)
+    assert.match(l2Decision.body.error, /complete checklist could not be scored/)
+
+    const persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(persisted.status, 'submitted')
+    assert.equal(persisted.currentReviewLevel, 'L2')
+    assert.equal(persisted.submissionHistory[0].status, 'submitted')
+    assert.equal(persisted.submissionHistory[0].assessmentResult, null)
   })
 
   it('routes a legacy submitted demo attempt into the pending reviewer queue without changing its old record', async () => {

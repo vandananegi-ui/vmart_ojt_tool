@@ -1,8 +1,10 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:3000'
+const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:3000' : '')
+const standaloneAuth = !import.meta.env.DEV || import.meta.env.VITE_AUTH_MODE === 'standalone'
+const csrfCookieName = !import.meta.env.DEV ? '__Host-vmart_csrf' : 'vmart_dev_csrf'
 
 function csrfToken() {
-  const entry = document.cookie.split('; ').find((item) => item.startsWith('vmart_dev_csrf='))
-  return entry ? decodeURIComponent(entry.slice('vmart_dev_csrf='.length)) : ''
+  const entry = document.cookie.split('; ').find((item) => item.startsWith(`${csrfCookieName}=`))
+  return entry ? decodeURIComponent(entry.slice(`${csrfCookieName}=`.length)) : ''
 }
 
 async function request(path, { method = 'GET', body } = {}) {
@@ -30,9 +32,11 @@ async function request(path, { method = 'GET', body } = {}) {
 }
 
 export const authApi = {
-  getProfile: () => request('/api/dev/protected/me'),
-  getAccess: () => request('/api/dev/protected/access'),
-  login: (identityKey) => request('/api/auth/mock', { method: 'POST', body: { identityKey } }),
+  getProfile: () => request('/api/auth/me'),
+  getAccess: () => request('/api/auth/access'),
+  login: (username, password) => standaloneAuth
+    ? request('/api/auth/login', { method: 'POST', body: { username, password } })
+    : request('/api/auth/mock', { method: 'POST', body: { identityKey: username } }),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
 }
 

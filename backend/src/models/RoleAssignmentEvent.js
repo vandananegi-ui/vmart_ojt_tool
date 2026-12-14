@@ -6,6 +6,7 @@ const scopeSchema = new mongoose.Schema({
 }, { _id: false })
 
 const roleAssignmentEventSchema = new mongoose.Schema({
+  eventId: { type: String, default: undefined },
   assignmentId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
   employeeKey: { type: String, required: true, index: true },
   roleCode: { type: String, required: true },
@@ -16,5 +17,7 @@ const roleAssignmentEventSchema = new mongoose.Schema({
   reason: { type: String, required: true, maxlength: 240 },
   occurredAt: { type: Date, required: true, default: Date.now, index: true },
 }, { versionKey: false, strict: 'throw' })
+
+roleAssignmentEventSchema.index({ eventId: 1 }, { unique: true, sparse: true })
 
 export default mongoose.models.RoleAssignmentEvent ?? mongoose.model('RoleAssignmentEvent', roleAssignmentEventSchema, 'role_assignment_events')

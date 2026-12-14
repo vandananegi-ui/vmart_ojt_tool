@@ -9,6 +9,8 @@ import { sanitizeClickHouseStatus } from './services/clickHouseService.js'
 export function createApp({
   nodeEnv,
   mockAuthEnabled = false,
+  standaloneAuthEnabled = false,
+  frontendOrigin = null,
   sessionIdleMs = 15 * 60 * 1000,
   sessionAbsoluteMs = 8 * 60 * 60 * 1000,
   clickHouseService = { checkConnection: async () => 'not_configured' },
@@ -16,15 +18,27 @@ export function createApp({
   if (mockAuthEnabled && nodeEnv !== 'development') {
     throw new Error('Mock authentication may only be enabled when NODE_ENV is development.')
   }
+  if (nodeEnv === 'production' && !standaloneAuthEnabled) {
+    throw new Error('Standalone authentication must be enabled when NODE_ENV is production.')
+  }
+  if (standaloneAuthEnabled && nodeEnv === 'production' && !frontendOrigin) {
+    throw new Error('FRONTEND_ORIGIN must be configured for standalone authentication in production.')
+  }
+  const secureAuthCookies = nodeEnv === 'production'
 
   const app = express()
   app.disable('x-powered-by')
   const devFrontendOrigin = nodeEnv === 'development' ? 'http://127.0.0.1:5173' : null
-  app.locals.devFrontendOrigin = mockAuthEnabled ? devFrontendOrigin : null
+  app.locals.devFrontendOrigin = (mockAuthEnabled || standaloneAuthEnabled) ? devFrontendOrigin : null
+  app.locals.frontendOrigin = frontendOrigin
+  app.locals.secureAuthCookies = secureAuthCookies
   app.use((request, response, next) => {
     const origin = request.get('origin')
     const ownOrigin = `http://127.0.0.1:${request.socket.localPort}`
-    const allowed = origin && (origin === ownOrigin || (mockAuthEnabled && origin === devFrontendOrigin))
+    const allowed = origin && (origin === ownOrigin
+      || (mockAuthEnabled && origin === devFrontendOrigin)
+      || (standaloneAuthEnabled && (origin === frontendOrigin
+        || (!frontendOrigin && nodeEnv === 'development' && origin === devFrontendOrigin))))
     if (origin && allowed) {
       response.setHeader('Access-Control-Allow-Origin', origin)
       response.setHeader('Access-Control-Allow-Credentials', 'true')
@@ -63,18 +77,23 @@ export function createApp({
 
   app.use('/api/auth', createAuthRouter({
     mockAuthEnabled,
+    standaloneAuthEnabled,
     idleMs: sessionIdleMs,
     absoluteMs: sessionAbsoluteMs,
+    secureCookies: secureAuthCookies,
+    frontendOrigin: standaloneAuthEnabled ? (frontendOrigin || devFrontendOrigin) : null,
   }))
 
   app.use('/api/admin', createAdminRouter({
-    mockAuthEnabled,
+    mockAuthEnabled: mockAuthEnabled || standaloneAuthEnabled,
     idleMs: sessionIdleMs,
+    secureCookies: secureAuthCookies,
   }))
 
   app.use('/api/conversion/checklists', createConversionChecklistRouter({
-    mockAuthEnabled,
+    mockAuthEnabled: mockAuthEnabled || standaloneAuthEnabled,
     idleMs: sessionIdleMs,
+    secureCookies: secureAuthCookies,
   }))
 
   if (mockAuthEnabled) {

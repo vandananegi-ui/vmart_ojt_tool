@@ -6,13 +6,45 @@ export function resolveMockAuthEnabled(nodeEnv, mockAuthEnabledValue = 'false') 
   if (!['true', 'false'].includes(mockAuthEnabledValue)) {
     throw new Error('MOCK_AUTH_ENABLED must be either true or false.')
   }
-
   const enabled = mockAuthEnabledValue === 'true'
   if (enabled && nodeEnv !== 'development') {
     throw new Error('Mock authentication may only be enabled when NODE_ENV is development.')
   }
 
   return enabled
+}
+
+export function resolveStandaloneAuthConfig(nodeEnv, enabledValue = 'false', frontendOriginValue = '') {
+  if (!['true', 'false'].includes(enabledValue)) {
+    throw new Error('STANDALONE_AUTH_ENABLED must be either true or false.')
+  }
+  const enabled = enabledValue === 'true'
+  const originValue = typeof frontendOriginValue === 'string' ? frontendOriginValue.trim() : ''
+  if (!enabled) {
+    if (nodeEnv === 'production') {
+      throw new Error('STANDALONE_AUTH_ENABLED must be true when NODE_ENV is production.')
+    }
+    return Object.freeze({ enabled: false, frontendOrigin: null })
+  }
+  if (originValue) {
+    let parsedOrigin
+    try {
+      parsedOrigin = new URL(originValue)
+    } catch {
+      throw new Error('FRONTEND_ORIGIN must be a valid HTTP or HTTPS origin.')
+    }
+    if (!['http:', 'https:'].includes(parsedOrigin.protocol)
+      || parsedOrigin.username || parsedOrigin.password || parsedOrigin.pathname !== '/'
+      || parsedOrigin.search || parsedOrigin.hash) {
+      throw new Error('FRONTEND_ORIGIN must contain only an HTTP or HTTPS origin.')
+    }
+    if (nodeEnv === 'production' && parsedOrigin.protocol !== 'https:') {
+      throw new Error('FRONTEND_ORIGIN must use HTTPS when NODE_ENV is production.')
+    }
+  } else if (nodeEnv === 'production') {
+    throw new Error('FRONTEND_ORIGIN must be configured for standalone authentication in production.')
+  }
+  return Object.freeze({ enabled: true, frontendOrigin: originValue || null })
 }
 
 export function resolveClickHouseConfig(environment = process.env) {
@@ -70,6 +102,7 @@ export const config = Object.freeze({
   host: '127.0.0.1',
   nodeEnv,
   mockAuthEnabled: resolveMockAuthEnabled(nodeEnv, process.env.MOCK_AUTH_ENABLED ?? 'false'),
+  standaloneAuth: resolveStandaloneAuthConfig(nodeEnv, process.env.STANDALONE_AUTH_ENABLED ?? 'false', process.env.FRONTEND_ORIGIN ?? ''),
   clickhouse: resolveClickHouseConfig(process.env),
   sessionIdleMinutes: Number(process.env.SESSION_IDLE_MINUTES ?? 15),
   sessionAbsoluteHours: Number(process.env.SESSION_ABSOLUTE_HOURS ?? 8),

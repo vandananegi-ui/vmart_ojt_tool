@@ -1,12 +1,21 @@
 # Authentication and Authorisation Design
 
-**Status:** Design for review; not implemented.  
-**Scope:** Production identity verification and access foundations for the modular V-Mart Digital OJT application. Conversion OJT is the current release. The design leaves room for Induction, SOC, other OJT programmes, and future reporting without introducing microservices.
+**Status:** Standalone password authentication and standalone-compatible
+role administration and the local Super Admin transition mechanism are
+implemented and automated-test verified. The transition has not been run
+against the local application database; production provisioning is not
+implemented or approved.
+PeopleStrong/ClickHouse identity verification, production deployment and
+the remaining controls in this design are not implemented or approved.
+**Scope:** Authentication and access foundations for the modular V-Mart
+Digital OJT application. Conversion OJT is the current release. The
+design leaves room for Induction, SOC, other OJT programmes, and future
+reporting without introducing microservices.
 
 ## 1. Current project baseline
 
-- `backend/` currently contains an Express health endpoint, dotenv environment loading, and a Mongoose connection. It has no authentication, authorization, ClickHouse integration, or application collections.
-- `frontend/` is a React + Vite shell. Its five-role selector and role navigation are demo UI state only; they are not an identity or access control boundary.
+- `backend/` contains Express/Mongoose authentication and authorization foundations, standalone-password sessions, development-only mock authentication, ClickHouse lookup foundation, and Conversion OJT workflows.
+- `frontend/` is a React + Vite application. Development mock identities and standalone login are interface choices only; neither grants identity or access. The backend remains authoritative for sessions, permissions and scopes.
 - `docs/CONVERSION_OJT_REQUIREMENTS.md` defines Conversion OJT review, correction, historical retention, and regional monitoring decisions.
 - No PeopleStrong protocol/configuration, ClickHouse schema/connection details, approved designation mapping, or SSO identity claims are in the project.
 
@@ -21,7 +30,131 @@ Use the existing Node.js/Express/Mongoose backend as a **modular monolith**. Kee
 
 The provider protocol, endpoints, claims, callback/logout URLs, ClickHouse SQL/schema, and credentials remain unspecified until V-Mart IT supplies them. No values are assumed here.
 
-## A. Authentication flow
+## 3. Interim standalone password authentication
+
+The initial standalone release uses a separate username/employee-code and
+password path while PeopleStrong is deferred:
+
+- `AppUser` stores only a Node `crypto.scrypt` password hash; login
+  responses never return the hash or a password.
+- The one-time `backend/npm run bootstrap:super-admin` operator command
+  creates the initial account and platform grant from `INITIAL_SUPER_ADMIN_USERNAME`,
+  `INITIAL_SUPER_ADMIN_PASSWORD` and `INITIAL_SUPER_ADMIN_DISPLAY_NAME`
+  process environment variables. No public registration or bootstrap
+  endpoint exists. A MongoDB bootstrap marker prevents reuse after
+  completion; interrupted execution can only be resumed for the same
+  account and matching password.
+- The command itself does not verify V-Mart employment or the person’s
+  identity. V-Mart must approve and securely hand over initial credentials
+  out of band. Do not commit credentials or send them in chat.
+- The login API returns generic failures for unknown, inactive and
+  incorrect accounts, throttles repeated failures, audits outcomes, and
+  issues a random opaque session cookie backed by a hashed MongoDB token.
+- Production mode requires an HTTPS `FRONTEND_ORIGIN` and uses
+  `Secure`, `HttpOnly`, host-only `__Host-` cookies. State-changing
+  cookie-authenticated requests require CSRF token and trusted-Origin
+  checks. The production reverse-proxy/TLS deployment has not been
+  manually verified.
+- Development mock authentication remains a separate explicit
+  development-only mode and is not exposed by production builds.
+
+Employee account creation, secure onboarding/password reset, verified
+employee status and hierarchy, and manager/reviewer mapping are not part
+of the authentication task. Role administration has since been
+redesigned for standalone MongoDB as described below.
+
+### Local-only transition from the development-mock Super Admin
+
+The initial `bootstrap:super-admin` command remains unchanged. It is an
+initial bootstrap and refuses to create another Super Admin when an
+active assignment already exists. The separate
+`transition:local-super-admin` command is narrowly scoped to the known
+local development state: one active Super Admin linked to
+`urn:vmart:development-mock`.
+
+- It requires `--confirm-local-super-admin-transition`,
+  `NODE_ENV=development`, standalone authentication enabled, one
+  approved loopback MongoDB host, database `vmart_digital_ojt`, and a
+  standalone MongoDB topology. It refuses the authentication test DB,
+  production mode, unknown active Super Admins, an initial bootstrap
+  marker, conflicting usernames, and completed/conflicting transition
+  markers.
+- The operator chooses a username and display name. Password entry and
+  confirmation happen in hidden terminal prompts; passwords must be at
+  least 12 characters and are hashed by the existing scrypt helper.
+  Nothing is accepted as a password command argument or written to an
+  environment file.
+- It creates a separate account, role assignment with canonical
+  embedded history/audit, attempts searchable event projections, and
+  records a distinct one-time marker. Projection failures are reported;
+  canonical history remains in the role assignment. It does not convert
+  or alter the mock account, its assignment/history/audit, or its
+  sessions; mock authentication is not disabled.
+- MongoDB standalone writes are atomic per document, not across the
+  account, grant, projections and marker. An in-progress transition can
+  be retried only with the same username, display name and password;
+  retries validate existing records instead of overwriting them. A
+  completed marker prevents a second run. Do not delete partial records
+  manually. There is no automatic rollback.
+- The account is a local application administrator only, not a verified
+  V-Mart employee. Back up `vmart_digital_ojt` through the approved
+  local/IT procedure before any operator execution. The script was not
+  run against that database as part of implementation.
+
+Before the later operator-approved execution, configure the local
+backend environment with `NODE_ENV=development`,
+`STANDALONE_AUTH_ENABLED=true`, and a loopback `MONGODB_URI` for exactly
+`vmart_digital_ojt`; set `VITE_AUTH_MODE=standalone` for the development
+frontend login screen. Leave the existing mock-auth setting enabled
+until the standalone account is verified. From PowerShell, run:
+
+    Set-Location 'D:\vmart_ojt_tool\backend'
+    npm run transition:local-super-admin -- --confirm-local-super-admin-transition
+
+Then sign in using the hidden-prompt username/password and verify the
+local profile and Super Admin access before separately deciding whether
+to disable mock authentication. Automated verification: backend
+`npm run check` passed; `npm test` passed with **76 passed, 0 failed**
+against the isolated standalone authentication test database.
+
+## 3. Standalone role administration
+
+- Role grants insert a single `RoleAssignment` document containing the
+  active grant, initial role-history entry and canonical audit event.
+  The existing unique partial index on active employee/role/scope
+  combinations rejects duplicate grants.
+- Role revocations use one conditional update on that assignment. The
+  update changes its status and appends the revocation history and
+  canonical audit event together. A concurrent request cannot apply a
+  second revocation after the active-state condition no longer matches.
+- There is no in-place role or scope edit route. To change an assignment,
+  an administrator must revoke it and create a replacement grant.
+- L&D training-permission changes use a version compare-and-set on one
+  `RoleDefinition`. Permissions, the next version, revision history and
+  canonical audit events are written together.
+- The affected document is the atomic boundary; this does not provide
+  multi-document transaction semantics. `RoleAssignmentEvent` and
+  `AuditLog` remain secondary projections written after the canonical
+  mutation. Projection failures are reported in responses. Role-history
+  and audit-history reads merge canonical embedded events with their
+  projections, so a failed projection does not erase the event.
+- Session invalidation is also a follow-up write and its result is
+  reported. Authorization is recalculated from current assignments and
+  role definitions on protected requests, rather than relying on stale
+  permissions stored in the browser session.
+- L&D permission history is capped at 500 revisions; the update API
+  fails closed at the limit until an archival process is approved.
+- The application has no endpoint to grant Super Admin and refuses all
+  Super Admin revocations. This conservatively protects the initial
+  administrator rather than dynamically determining whether it is the
+  last one. Initial provisioning/recovery remains an IT-controlled
+  process.
+- Standalone compatibility was tested against a standalone MongoDB
+  instance. The tests verify that role writes do not open MongoDB
+  sessions and cover duplicate/concurrent writes, history, audit,
+  failure handling and the Super Admin restriction.
+
+## A. Future PeopleStrong authentication flow
 
 1. An employee starts sign-in through the approved PeopleStrong entry point. The backend creates the provider-specific state/nonce and redirect or request using the eventual IT-confirmed protocol. It must validate callback state and provider response cryptographically (signature/issuer/audience/expiry and nonce where applicable) before trusting identity data.
 2. The verified provider identity must include a stable, immutable subject and a trusted employee identifier, or a confirmed server-side mapping from provider subject to employee identifier. Do not trust employee IDs, role selections, or scopes posted by the browser.
@@ -36,7 +169,7 @@ Link a MongoDB application user to a stable internal employee key verified by Cl
 ### Session, cookie, logout, and expiry
 
 - Preferred design: a cryptographically random opaque session identifier in a host-only cookie; persist only a hash of the identifier in `auth_sessions`. Store the employee key, issue/last-activity times, idle and absolute expiry, revocation state, and an authorization version/reference. Re-evaluate current roles and source verification on protected requests rather than treating browser/session role claims as authority.
-- Production cookie: `Secure`, `HttpOnly`, `Path=/`, no `Domain`, and a `__Host-` name. Use `SameSite=Lax` if compatible with the IT-confirmed SSO response; if the confirmed flow requires cross-site POST, review `SameSite=None; Secure` together with CSRF protections. HTTPS is required in production.
+- Production cookie: `Secure`, `HttpOnly`, `Path=/`, no `Domain`, and a `__Host-` name. The current standalone password flow uses `SameSite=None; Secure` so a separately hosted frontend can send credentialed API requests; every state-changing request also requires a CSRF token and exact configured Origin. Confirm whether the approved deployment can use a stricter SameSite setting. HTTPS is required in production.
 - Protect state-changing cookie-authenticated requests against CSRF (anti-CSRF token plus Origin/Referer validation as appropriate). Rotate session identifiers after sign-in and privilege changes. Do not use a JWT in localStorage as the browser session.
 - Logout is a backend state-changing request: revoke/delete the server session, clear the cookie using matching attributes, and invoke provider logout only if the confirmed integration supports/needs it.
 - Enforce both idle and absolute session expiry and invalidate sessions on account deactivation, role revocation, or authorization-version change. Exact expiry durations and re-authentication policy require IT/security approval.
@@ -85,7 +218,7 @@ MongoDB holds application-owned identity links, roles/grants, sessions, configur
 
 | Collection | Purpose and key fields | Relationship / controls |
 |---|---|---|
-| `app_users` | Application profile keyed by `employeeKey`; provider links `{issuer, subject}`; app-level enabled/created/updated metadata; `authorizationVersion`. No copied name, status, or hierarchy unless strictly needed. | Unique employee key and unique provider issuer+subject. HR status is resolved from ClickHouse, not this flag alone. |
+| `app_users` | Application profile keyed by `employeeKey`; provider links `{issuer, subject}`; interim standalone `passwordHash`; minimal display name/designation; account status and `authorizationVersion`. | Password hashes are excluded from normal queries and responses. Unique employee key and provider issuer+subject; the interim bootstrap identity is not verified against ClickHouse. |
 | `role_definitions` | Stable role code, display label, permission keys, scope type, sensitivity, active/version metadata. | Permission catalog is centrally controlled and audited. Users cannot self-edit roles/permissions. |
 | `role_assignments` | Employee key, role code, scope reference/type, grant source (`mapping` or explicit admin grant), effective dates, active/revoked state, granting actor and reason. | Many-to-one from employee to grants; one employee may have multiple roles/scopes. Enforce non-overlapping duplicate active grants. Sensitive grants require explicit authorised assignment. |
 | `role_assignment_events` | Append-only grant/revoke/scope-change events with actor, subject, before/after references, time, reason, correlation ID. | Preserves role history; do not overwrite event history when current grants change. |
@@ -139,10 +272,12 @@ Use permission keys such as `conversion.assignment.read_self`, `conversion.assig
 ## F. Super Admin provisioning and protection
 
 1. Do not hard-code an employee code, provider subject, password, token, or production account. No public unauthenticated bootstrap endpoint is permitted.
-2. Before any production Super Admin exists, V-Mart IT/security and the application owner verify the initial administrator's PeopleStrong identity through the approved SSO flow and employee lookup. A controlled one-time deployment/operator procedure links that verified identity to the first explicit platform grant. Record approver/operator, subject, time, and reason in audit history. The precise controlled procedure and separation-of-duties approver require IT approval.
-3. After bootstrap, only an active authorized Super Admin can request additional Super Admin grants. Require fresh identity/employee verification, recent re-authentication where supported, an explicit reason, and audit events. Define whether a second approver is required with IT/security.
-4. Grant/revoke/downgrade operations run transactionally. Before removing or downgrading an administrator, atomically verify another active Super Admin remains. Reject the operation if it would remove the last one; handle concurrent changes so two administrators cannot remove each other simultaneously.
-5. Re-check identity status and explicit grant on sensitive administration requests. Revoke sessions and access promptly when the identity is inactive, the grant is revoked, or the employee is transferred outside an authorized scope.
+2. **Standalone interim:** the one-time `bootstrap:super-admin` command requires an operator-supplied initial username, password and display name through process environment variables. It creates a password hash, app user, Super Admin grant, audit record and durable completion marker. It has no public bootstrap route and does not verify company identity. V-Mart must approve the person and control the bootstrap environment/credential handover out of band. Run it once against the intended database, then remove bootstrap values from the operator environment.
+3. **Known local development transition only:** `transition:local-super-admin` is a distinct, explicit-opt-in operator command for creating a separate local password account when the one active Super Admin is the recognized development-mock identity. It does not weaken or repurpose the initial bootstrap and does not establish a V-Mart identity. Its checks, backup prerequisite, command and recovery behavior are documented in the local-only transition section above. The transition remains incomplete until an operator-approved execution and standalone login verification.
+4. Before any PeopleStrong-backed Super Admin exists, V-Mart IT/security and the application owner must verify the initial administrator's PeopleStrong identity through the approved SSO flow and employee lookup. The standalone bootstrap or local development transition is not a substitute for that verification.
+5. The application currently exposes no additional Super Admin grant API and rejects every Super Admin revocation. Any additional-admin or recovery workflow requires a separately approved IT/security design with fresh identity verification, re-authentication where supported, explicit reasons, and audit events.
+6. Preserve the current conservative restriction until an approved last-admin recovery process exists. Do not claim that the application dynamically counts active Super Admins; it currently prevents all app-driven revocations instead.
+7. Re-check identity status and explicit grant on sensitive administration requests. Revoke sessions and access promptly when the identity is inactive, the grant is revoked, or the employee is transferred outside an authorized scope.
 
 ## IT dependencies and unresolved questions
 
@@ -172,4 +307,8 @@ Obtain and approve the following before implementation; do not request secrets i
 
 ## Review gate and next stage
 
-This document proposes the design only. No code, packages, database contents, or integrations were changed. Review the IT dependencies and unresolved policy choices, then approve this design before implementing authentication, authorization, ClickHouse access, or Super Admin workflows.
+The standalone password/session foundation is implemented and tested, but
+has not been approved as a complete production system. The
+PeopleStrong/ClickHouse design remains a proposal. Review the IT
+dependencies and unresolved policy choices before implementing those
+integrations or treating standalone authentication as production-ready.

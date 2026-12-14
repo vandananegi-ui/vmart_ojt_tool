@@ -8,6 +8,9 @@ const identityLinkSchema = new mongoose.Schema({
 const appUserSchema = new mongoose.Schema({
   employeeKey: { type: String, required: true, trim: true, unique: true, index: true },
   identityLinks: { type: [identityLinkSchema], default: [] },
+  displayName: { type: String, trim: true, maxlength: 120, default: '' },
+  designation: { type: String, trim: true, maxlength: 80, default: '' },
+  passwordHash: { type: String, select: false, default: undefined },
   status: { type: String, enum: ['active', 'disabled'], default: 'active', required: true },
   authorizationVersion: { type: Number, default: 1, min: 1 },
 }, { timestamps: true, strict: 'throw' })

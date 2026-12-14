@@ -1,6 +1,7 @@
 import mongoose from 'mongoose'
 
 const auditLogSchema = new mongoose.Schema({
+  eventId: { type: String, default: undefined },
   actorEmployeeKey: { type: String, default: null, index: true },
   subjectEmployeeKey: { type: String, default: null, index: true },
   eventType: {
@@ -17,5 +18,7 @@ const auditLogSchema = new mongoose.Schema({
   scopeId: { type: String, maxlength: 120 },
   occurredAt: { type: Date, required: true, default: Date.now, index: true },
 }, { versionKey: false, strict: 'throw' })
+
+auditLogSchema.index({ eventId: 1 }, { unique: true, sparse: true })
 
 export default mongoose.models.AuditLog ?? mongoose.model('AuditLog', auditLogSchema, 'audit_logs')

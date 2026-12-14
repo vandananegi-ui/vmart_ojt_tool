@@ -3,6 +3,14 @@ import AuthSession from '../models/AuthSession.js'
 
 export const SESSION_COOKIE = 'vmart_dev_session'
 export const CSRF_COOKIE = 'vmart_dev_csrf'
+export const SECURE_SESSION_COOKIE = '__Host-vmart_session'
+export const SECURE_CSRF_COOKIE = '__Host-vmart_csrf'
+
+export function sessionCookieNames(secure) {
+  return secure
+    ? { session: SECURE_SESSION_COOKIE, csrf: SECURE_CSRF_COOKIE }
+    : { session: SESSION_COOKIE, csrf: CSRF_COOKIE }
+}
 
 export function hashValue(value) {
   return createHash('sha256').update(value).digest('hex')
@@ -24,25 +32,26 @@ function appendCookie(response, name, value, { httpOnly, maxAgeSeconds, secure }
     `${name}=${encodeURIComponent(value)}`,
     'Path=/',
     `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
-    'SameSite=Strict',
+    `SameSite=${secure ? 'None' : 'Strict'}`,
   ]
   if (httpOnly) attributes.push('HttpOnly')
   if (secure) attributes.push('Secure')
   response.append('Set-Cookie', attributes.join('; '))
 }
 
-export function setSessionCookies(response, { sessionToken, csrfToken, maxAgeSeconds }) {
-  // Mock sessions can be non-Secure only because they are enabled exclusively on loopback development.
-  appendCookie(response, SESSION_COOKIE, sessionToken, { httpOnly: true, maxAgeSeconds, secure: false })
-  appendCookie(response, CSRF_COOKIE, csrfToken, { httpOnly: false, maxAgeSeconds, secure: false })
+export function setSessionCookies(response, { sessionToken, csrfToken, maxAgeSeconds, secure = false }) {
+  const names = sessionCookieNames(secure)
+  appendCookie(response, names.session, sessionToken, { httpOnly: true, maxAgeSeconds, secure })
+  appendCookie(response, names.csrf, csrfToken, { httpOnly: false, maxAgeSeconds, secure })
 }
 
-export function clearSessionCookies(response) {
-  appendCookie(response, SESSION_COOKIE, '', { httpOnly: true, maxAgeSeconds: 0, secure: false })
-  appendCookie(response, CSRF_COOKIE, '', { httpOnly: false, maxAgeSeconds: 0, secure: false })
+export function clearSessionCookies(response, { secure = false } = {}) {
+  const names = sessionCookieNames(secure)
+  appendCookie(response, names.session, '', { httpOnly: true, maxAgeSeconds: 0, secure })
+  appendCookie(response, names.csrf, '', { httpOnly: false, maxAgeSeconds: 0, secure })
 }
 
-export async function createSession({ user, now = new Date(), idleMs, absoluteMs }) {
+export async function createSession({ user, now = new Date(), idleMs, absoluteMs, authenticationMethod = 'development-mock' }) {
   const sessionToken = randomBytes(32).toString('base64url')
   const csrfToken = randomBytes(32).toString('base64url')
   const idleExpiresAt = new Date(now.getTime() + idleMs)
@@ -55,7 +64,7 @@ export async function createSession({ user, now = new Date(), idleMs, absoluteMs
     userId: user._id,
     employeeKey: user.employeeKey,
     authorizationVersion: user.authorizationVersion,
-    authenticationMethod: 'development-mock',
+    authenticationMethod,
     issuedAt: now,
     lastSeenAt: now,
     idleExpiresAt,

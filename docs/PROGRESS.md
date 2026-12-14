@@ -1,5 +1,336 @@
 # Project Progress
 
+## Current — Stage 1 Task 1.3B: Local Super Admin transition mechanism
+
+**Status:** Implemented and verified. This is a local-only transition
+mechanism, not account creation and not production provisioning.
+
+### Implemented
+
+- Added `backend/scripts/createLocalSuperAdmin.js` and the
+  `npm run transition:local-super-admin` command. It requires the exact
+  opt-in flag and refuses non-development, non-local, non-standalone,
+  wrong-database, test-database, conflicting-bootstrap and unknown
+  Super-Admin states.
+- It recognizes only the existing active development-mock Super Admin,
+  creates a separate username-backed standalone account and role grant,
+  stores canonical role history/audit and a one-time transition marker,
+  and preserves the mock account, assignment, old history/audit records
+  and sessions.
+- It prompts twice for a hidden password and uses the existing scrypt
+  hasher. The password is not accepted as a command argument or printed.
+  The new local username is not evidence of V-Mart employee identity.
+- The transition is resumable after interruption but is not
+  cross-document atomic on standalone MongoDB. Conflicting partial state
+  is reported; do not manually delete marker/user/role records.
+
+### Verification
+
+- `backend/npm run check`: passed.
+- `backend/npm test`: **76 passed, 0 failed**.
+- MongoDB integration tests ran against the isolated standalone test
+  database `vmart_digital_ojt_auth_test`; the suite drops that test
+  database during cleanup. Tests cover local target/host and production
+  checks, test DB rejection, existing mock recognition and preservation,
+  duplicate and unknown-admin rejection, scrypt verification,
+  grant/history/audit and marker creation, standalone login, and
+  interrupted completion/retry.
+- The operator command was **not run**. No application-database records,
+  `.env` files, source application behavior, mock-auth setting or
+  existing sessions were changed. No frontend build was needed because
+  no frontend files changed.
+
+### Manual steps still required
+
+1. Before execution, create and verify a restorable backup of
+   `vmart_digital_ojt` using the approved local/IT MongoDB procedure.
+2. The operator must manually configure local `NODE_ENV=development`,
+   `STANDALONE_AUTH_ENABLED=true`, and `MONGODB_URI` for the local
+   `vmart_digital_ojt` database. For the development frontend login
+   screen, use `VITE_AUTH_MODE=standalone`. Keep mock authentication
+   enabled until the new account is verified. This task did not edit any
+   `.env` file.
+3. From PowerShell:
+
+       Set-Location 'D:\vmart_ojt_tool\backend'
+       npm run transition:local-super-admin -- --confirm-local-super-admin-transition
+
+   Select the username and display name at the prompts (the username is
+   normalized to uppercase); enter and confirm the password only at the
+   hidden terminal prompts (12 or more characters). Never share it in
+   chat or put it in a command/file.
+4. Sign in through the standalone login page, confirm the new profile
+   and Super Admin access, and only then separately decide whether to
+   disable mock authentication. The transition script itself leaves mock
+   authentication and mock sessions unchanged.
+
+If interrupted, rerun with the same username, display name and password
+only when the script says it can resume. A completed marker refuses
+reruns. Do not remove partial records manually. There is no automatic
+rollback; any restore must use the pre-run backup through the approved
+restore procedure and account for writes made since the backup.
+
+**Recommended next implementation task:** Stage 1 Task 1.4 — Super Admin
+employee account management, after the operator has created and verified
+the local account.
+
+**Remaining critical work, in order:** complete the approval-gated local
+transition and verify login; implement Task 1.4 employee account
+management; Task 1.5 employee onboarding/password setup; Task 1.6 real
+manager/reviewer mapping; Task 1.7 manual OJT assignment; then complete
+production configuration and business acceptance.
+
+**External dependencies:** This local account does not authenticate
+through PeopleStrong or verify employment in ClickHouse. Production use
+still requires V-Mart IT/security approval and identity verification,
+official PeopleStrong integration details, authoritative employee and
+manager/hierarchy data, production Super Admin provisioning policy, and
+approved MongoDB backup/recovery, hosting, DNS/HTTPS, proxy/cookie and
+deployment configuration. PeopleStrong endpoints and data schemas must
+come from V-Mart IT; none are assumed here.
+
+## Completed — Stage 1 Task 1.3: Standalone-compatible role administration
+
+**Status:** Implemented and automated-test verified against the isolated
+standalone MongoDB test database. This supersedes older progress entries
+below that said role-management writes require MongoDB transactions.
+
+### Completed
+
+- Role grants now insert the assignment, initial history and canonical
+  audit event in one MongoDB document write. The existing unique partial
+  index prevents duplicate active assignments.
+- Role revocations use a conditional atomic update to change the active
+  status and append canonical history/audit together. Concurrent
+  attempts cannot both revoke the same assignment.
+- There is no in-place role/scope edit API; administrators must revoke
+  and then create a replacement grant.
+- L&D permission changes use a version compare-and-set update that
+  commits permissions, revision history and canonical audit events
+  together.
+- Existing `role_assignment_events` and `audit_logs` collections remain
+  queryable projections. If a projection write fails, the canonical
+  event remains in the source document, read APIs include it, and
+  responses report projection status. Revocation and permission updates
+  also report whether affected sessions were invalidated.
+- The app still cannot grant a Super Admin and refuses every Super Admin
+  revocation (a conservative rule, not a dynamic last-admin count).
+  Bootstrap/recovery remains controlled outside the role APIs.
+- Tests explicitly require standalone MongoDB and exercise role writes
+  without opening MongoDB sessions.
+
+### Verification and limitations
+
+- `backend/npm test`: **70 passed, 0 failed**.
+- `backend/npm run check`: passed.
+- Tests covered successful grant/revoke and L&D permission changes,
+  duplicate and concurrent requests, Super Admin protection, denied and
+  failed writes, version-conflict handling, session-invalidation
+  failures, role/audit history, and recovery when event projections
+  cannot be written.
+- No frontend files or production records were changed. No browser
+  administration workflow was manually tested; the current admin UI is
+  read-only for user/role administration.
+- MongoDB guarantees atomicity only for each affected document. Event
+  projections and session invalidation are subsequent writes, not a
+  cross-document transaction. If a projection fails, embedded canonical
+  history is retained and surfaced; if session invalidation fails, the
+  response says so and current permissions still come from live role
+  records.
+- L&D permission history is capped at 500 revisions; another change is
+  rejected until an archival process is designed.
+- Non-self organisation scopes remain unavailable until authoritative
+  scope verification is configured.
+
+**Next:** Stage 1 Task 1.4 — Super Admin employee/account management,
+followed by secure onboarding and manual OJT assignment.
+**Blocked/external:** V-Mart must verify the initial administrator and
+provide an approved secure account handover, authoritative employee and
+organisation data, and production HTTPS/proxy/deployment configuration.
+PeopleStrong and ClickHouse integration remain deferred.
+
+## Completed — Stage 1 Task 1.2: Secure standalone authentication foundation
+
+**Status:** Implemented and automated checks pass; production rollout is
+not approved or ready. Browser refresh/login/logout should still be
+manually checked against an IT-approved HTTPS deployment.
+
+### Implemented
+
+- Username/employee-code plus password login using Node's built-in
+  `crypto.scrypt` password hashing; no plaintext credential storage or
+  additional package dependency.
+- Generic failure messages for unknown, inactive and incorrect
+  credentials; repeated failures are throttled per normalized username.
+- Opaque MongoDB-backed sessions with expiry, logout revocation,
+  authorization-version validation, CSRF and trusted-Origin checks.
+- `Secure`, `HttpOnly`, host-only `__Host-` cookies in production mode;
+  development mock sessions remain separately configured and are not
+  available in production.
+- Authenticated profile/access endpoints and frontend session restoration,
+  standalone login form and logout.
+- One-time `npm run bootstrap:super-admin` operator command. It accepts
+  `INITIAL_SUPER_ADMIN_USERNAME`, `INITIAL_SUPER_ADMIN_PASSWORD` and
+  `INITIAL_SUPER_ADMIN_DISPLAY_NAME` only from process environment,
+  creates the Super Admin role grant, and records completion in MongoDB.
+  It exposes no public bootstrap route and will not run a second time
+  after completion.
+
+### Verification
+
+- `backend/npm test`: **65 passed, 0 failed** (includes password hash,
+  login failures, inactive account, lockout, session restore/logout,
+  production cookie/mock restrictions and one-time bootstrap).
+- `backend/npm run check`: passed.
+- `frontend/npm run build`: passed.
+- `frontend/npm run lint`: not clean; it reports 8 errors and 2 warnings
+  in existing components outside the authentication changes. The
+  authentication-related `App.jsx` lint findings were corrected; no
+  unrelated components were changed.
+- Browser verification against an isolated local test database:
+  successful login, dashboard access, refresh-preserved session and
+  logout all worked. Production HTTPS/proxy verification remains pending.
+
+### Remaining limitations and next work
+
+- The bootstrap command provisions the operator-supplied account but does
+  not verify that person's V-Mart employment or identity. V-Mart must
+  approve and securely deliver the initial account details out of band;
+  never put them in Git or chat.
+- Employee create/edit/activation, individual onboarding/password setup
+  and recovery, manual OJT assignment, and real reviewer mapping remain
+  unimplemented.
+- Production deployment, TLS/proxy configuration, backup, monitoring and
+  business acceptance remain open. PeopleStrong and ClickHouse are
+  deferred.
+
+**Historical status at Task 1.2:** The standalone role-administration
+limitation was resolved in Task 1.3. Task 1.3A and Task 1.3B subsequently
+planned and implemented the separate local Super Admin transition
+mechanism; actual account creation remains a manual, approval-gated step.
+**Blocked/external:** IT-approved HTTPS/proxy and production MongoDB
+configuration, and V-Mart identity verification for any production
+administrator.
+
+## 14 December 2026 — Stage 1 Task 1.1 standalone Super Admin audit
+
+Status: audit complete; no application source or database files changed.
+
+### Standalone release findings
+
+**Fully implemented**
+
+- Standalone-MongoDB draft, submit and atomic-submission storage.
+- 59 passing backend tests and a passing backend syntax check.
+- Published Associate and Floor Manager templates.
+- Server-side 80% Pass/Fail scoring.
+- Attempt history, return/resubmission, review chains and reports.
+- Development role catalog, role assignments, session cookies and CSRF
+  middleware.
+- Read-only Super Admin role catalog and existing application-user search.
+
+**Development-only / not production-ready**
+
+- Super Admin login: only local development mock provisioning exists.
+- Individual employee login: only predefined synthetic identities exist.
+- Reviewer mapping: predefined synthetic store-manager/floor-manager
+  hierarchy only.
+- Local Super Admin bootstrap: email-based mock bootstrap and no
+  production password/identity process.
+- Production frontend: mock login is intentionally unavailable.
+
+**Missing for standalone real-world use**
+
+- Employee record model for code, name, designation and store.
+- Employee account creation/edit/activation/deactivation APIs.
+- Password hash, password setup, secure login, lockout and reset process.
+- Super Admin create/import employee UI.
+- Manual single/bulk OJT assignment API and UI.
+- Assignment dates, audit actor records and controlled cancel/reissue.
+- Duplicate-assignment prevention specifically for active OJT.
+- Production reviewer/manager mapping.
+- A visible employee history view and assignment-management dashboard.
+- Role-write support on standalone MongoDB: current role-management writes
+  require MongoDB transactions and are therefore unusable on standalone
+  MongoDB.
+
+### Existing reusable models
+
+- `AppUser` for application identity/account status.
+- `RoleDefinition`, `RoleAssignment` and `RoleAssignmentEvent`.
+- `ConversionChecklistTemplate`.
+- `ConversionOjtAssignment` for one checklist assignment and embedded
+  submission history.
+- `ConversionOjtSubmission` for legacy compatibility.
+- `AuthSession` and `AuditLog`.
+
+The existing `AppUser` model has no password credential fields or real
+employee profile fields. `ConversionOjtAssignment` has a unique
+`employeeKey` index, so it can support one active assignment per employee
+but does not yet represent admin assignment dates or a real assignment API.
+
+### External/deferred status
+
+- PeopleStrong SSO is deferred until after the standalone release.
+- ClickHouse synchronization is deferred.
+- Hosting, HTTPS and backup remain external infrastructure work.
+- No design or implementation of PeopleStrong or ClickHouse was added.
+
+### Recommended next implementation task
+
+Implement standalone credential authentication and employee account
+management before assignment UI: secure password storage, account
+activation/deactivation, login, logout and the minimum employee profile
+fields required for designation and store.
+
+## 14 December 2026 — Stage 0 Task 0.12 backend test repair
+
+Completed: all three failing review/scoring tests have been investigated
+and corrected.
+
+Root cause:
+
+- The test template helper created scored checklist templates but omitted
+  `scoredObservationCountConfirmed: true`.
+- The model correctly defaults that field to `false`.
+- The review route correctly refuses to calculate or complete approval
+  for an unconfirmed template.
+- Therefore the 3 final-review requests returned HTTP 409 for a genuine
+  validation safeguard, while the test fixtures represented approved,
+  fully scored checklists.
+
+Corrections:
+
+- Updated `createConversionTemplate()` in
+  `backend/test/auth.test.js` to set
+  `scoredObservationCountConfirmed: true` for its synthetic scored
+  templates.
+- Added a regression test that creates an unconfirmed template and verifies
+  the final L2 approval remains blocked with HTTP 409 and no final status
+  or assessment result is persisted.
+- No application source, scoring formula, pass threshold, submission
+  logic, review workflow or standalone-MongoDB behavior was changed.
+
+Verification:
+
+- `backend/npm test`: 59 passed, 0 failed, 59 total.
+- `backend/npm run check`: passed.
+- Scoring remains Always=2, Sometimes=1, Never=0.
+- Pass remains 80% or above; Fail remains below 80%.
+- Unconfirmed scored-observation templates remain blocked.
+
+### Project status
+
+- **Completed:** project audit, roadmap reconciliation, checklist
+  workflows, standalone-MongoDB submission, review/resubmission,
+  scoring implementation and backend test repair.
+- **Current:** no implementation stage selected after Task 0.12.
+- **Next:** implement standalone credential authentication and employee
+  account management, followed by manual OJT assignment.
+- **Deferred:** PeopleStrong SSO and ClickHouse synchronization.
+- **Blocked separately:** production hosting, HTTPS, MongoDB/backup setup
+  and real manager/reviewer mapping.
+
 ## 14 December 2026 — Stage 0 Task 0.11 roadmap reconciliation
 
 The project audit and this progress document were reconciled with
@@ -25,8 +356,8 @@ The project audit and this progress document were reconciled with
   store scopes, audit history and role management are implemented.
 - The frontend production build passes.
 - The backend syntax check passes.
-- The latest verified backend suite result is 55 passing and 3 failing
-  tests, out of 58 tests.
+- The latest verified backend suite result is 59 passing and 0 failing
+  tests, out of 59 tests.
 
 ### Three failing tests
 
@@ -321,7 +652,7 @@ Set the five ClickHouse variables in the ignored local `backend/.env` using the 
 
 > Reconciliation note — 14 December 2026: these earlier `npm test`
 > counts describe the suite at those historical checkpoints. The latest
-> full suite run reported 55 passing and 3 failing tests, total 58. The
+> full suite run reported 59 passing and 0 failing tests, total 59. The
 > standalone-MongoDB atomic submission design superseded the earlier
-> transaction-oriented report text. The 3 failures are test-fixture
-> configuration failures described at the top of this reconciliation.
+> transaction-oriented report text. The earlier 3 failures were test-fixture
+> configuration failures corrected in Stage 0 Task 0.12.

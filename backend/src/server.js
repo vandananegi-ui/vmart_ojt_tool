@@ -10,6 +10,8 @@ const clickHouseService = createClickHouseService(config.clickhouse)
 const app = createApp({
   nodeEnv: config.nodeEnv,
   mockAuthEnabled: config.mockAuthEnabled,
+  standaloneAuthEnabled: config.standaloneAuth.enabled,
+  frontendOrigin: config.standaloneAuth.frontendOrigin,
   sessionIdleMs: config.sessionIdleMinutes * 60 * 1000,
   sessionAbsoluteMs: config.sessionAbsoluteHours * 60 * 60 * 1000,
   clickHouseService,

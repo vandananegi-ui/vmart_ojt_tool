@@ -10,7 +10,7 @@ import { invalidateEmployeeSessions } from '../security/sessionInvalidation.js'
 import { writeAudit } from '../security/audit.js'
 import { requireAuthentication, requireCsrf } from '../security/authentication.js'
 import { effectiveGrants, requirePermission } from '../security/authorization.js'
-import { withAdminTransaction } from '../security/adminTransactions.js'
+import { createRoleAuditEvent, persistRoleAuditProjection, persistRoleHistoryProjection } from '../security/roleAudit.js'
 
 const DEFAULT_PAGE = 1
 const DEFAULT_LIMIT = 25
@@ -33,6 +33,7 @@ const AUDIT_FIELDS = [
   'scopeType',
   'scopeId',
   'occurredAt',
+  'eventId',
 ].join(' ')
 
 function parsePositiveInteger(value, fallback) {
@@ -88,12 +89,6 @@ function normalizeRoleCode(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : ''
 }
 
-function adminRequestError(status, message) {
-  const error = new Error(message)
-  error.status = status
-  return error
-}
-
 async function auditRoleDenial(request, { reasonCode, subjectEmployeeKey = null, roleCode = null, scope = null }) {
   try {
     await writeAudit({
@@ -114,7 +109,7 @@ async function auditRoleDenial(request, { reasonCode, subjectEmployeeKey = null,
 
 function safeAssignmentEvent(event) {
   return {
-    id: event._id.toString(),
+    id: event.eventId || event._id.toString(),
     assignmentId: event.assignmentId.toString(),
     employeeKey: event.employeeKey,
     roleCode: event.roleCode,
@@ -127,9 +122,9 @@ function safeAssignmentEvent(event) {
   }
 }
 
-export function createAdminRouter({ mockAuthEnabled, idleMs }) {
+export function createAdminRouter({ mockAuthEnabled, idleMs, secureCookies = false }) {
   const router = Router()
-  const authenticate = requireAuthentication({ enabled: mockAuthEnabled, idleMs })
+  const authenticate = requireAuthentication({ enabled: mockAuthEnabled, idleMs, secureCookies })
 
   router.get('/role-catalog', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (_request, response) => {
     try {
@@ -175,11 +170,34 @@ export function createAdminRouter({ mockAuthEnabled, idleMs }) {
     if (!paging) return
     try {
       const filter = { employeeKey: request.params.employeeKey }
-      const [events, total] = await Promise.all([
-        RoleAssignmentEvent.find(filter).sort({ occurredAt: -1, _id: -1 }).skip(paging.skip).limit(paging.limit).lean(),
-        RoleAssignmentEvent.countDocuments(filter),
+      const [legacyEvents, assignments] = await Promise.all([
+        RoleAssignmentEvent.find(filter).lean(),
+        RoleAssignment.find(filter).select('employeeKey roleCode history').lean(),
       ])
-      response.json({ items: events.map(safeAssignmentEvent), page: paging.page, limit: paging.limit, total, totalPages: Math.ceil(total / paging.limit) })
+      const eventById = new Map()
+      for (const event of legacyEvents) eventById.set(event.eventId || event._id.toString(), event)
+      for (const assignment of assignments) {
+        for (const event of assignment.history ?? []) {
+          eventById.set(event.eventId, {
+            ...event,
+            assignmentId: assignment._id,
+            employeeKey: assignment.employeeKey,
+            roleCode: assignment.roleCode,
+          })
+        }
+      }
+      const events = [...eventById.values()].sort((left, right) => (
+        new Date(right.occurredAt).getTime() - new Date(left.occurredAt).getTime()
+        || String(right.eventId || right._id).localeCompare(String(left.eventId || left._id))
+      ))
+      const total = events.length
+      response.json({
+        items: events.slice(paging.skip, paging.skip + paging.limit).map(safeAssignmentEvent),
+        page: paging.page,
+        limit: paging.limit,
+        total,
+        totalPages: Math.ceil(total / paging.limit),
+      })
     } catch {
       response.status(503).json({ error: 'Role assignment history is temporarily unavailable.' })
     }
@@ -248,52 +266,51 @@ export function createAdminRouter({ mockAuthEnabled, idleMs }) {
       }
 
       const actorEmployeeKey = request.auth.user.employeeKey
-      const assignment = await withAdminTransaction(async (session) => {
-        const [currentUser, currentRole] = await Promise.all([
-          AppUser.findOne({ employeeKey: body.employeeKey }).session(session),
-          RoleDefinition.findOne({ code: roleCode, active: true }).session(session),
-        ])
-        if (!currentUser) throw adminRequestError(404, 'Application user not found.')
-        if (currentUser.status !== 'active' || !currentUser.identityLinks.length) {
-          throw adminRequestError(409, 'The application user is inactive or has no linked identity.')
-        }
-        if (!currentRole) throw adminRequestError(400, 'Unknown or inactive role.')
-        if (!currentRole.scopeTypes.includes(body.scope.type)) throw adminRequestError(400, 'The scope is not valid for this role.')
-
-        const [created] = await RoleAssignment.create([{
-          employeeKey: body.employeeKey,
-          roleCode,
-          scope: body.scope,
-          grantSource: 'explicit-admin',
-          status: 'active',
-          grantedByEmployeeKey: actorEmployeeKey,
-          reason: body.reason.trim(),
-        }], { session })
-        await RoleAssignmentEvent.create([{
-          assignmentId: created._id,
-          employeeKey: body.employeeKey,
-          roleCode,
-          action: 'granted',
-          newScope: body.scope,
-          actorEmployeeKey,
-          reason: body.reason.trim(),
-        }], { session })
-        await writeAudit({
-          actorEmployeeKey,
-          subjectEmployeeKey: body.employeeKey,
-          eventType: 'role_granted',
-          outcome: 'success',
-          reasonCode: 'explicit_admin_grant',
-          roleCode,
-          scopeType: body.scope.type,
-          scopeId: body.scope.id,
-        }, { session })
-        return created
+      const occurredAt = new Date()
+      const auditEvent = createRoleAuditEvent({
+        actorEmployeeKey,
+        subjectEmployeeKey: body.employeeKey,
+        eventType: 'role_granted',
+        reasonCode: 'explicit_admin_grant',
+        route: request.path,
+        roleCode,
+        scopeType: body.scope.type,
+        scopeId: body.scope.id,
+        occurredAt,
       })
+      const historyEvent = {
+        eventId: auditEvent.eventId,
+        action: 'granted',
+        newScope: body.scope,
+        actorEmployeeKey,
+        reason: body.reason.trim(),
+        occurredAt,
+        auditEvent,
+      }
+      const assignment = await RoleAssignment.create({
+        employeeKey: body.employeeKey,
+        roleCode,
+        scope: body.scope,
+        grantSource: 'explicit-admin',
+        status: 'active',
+        grantedByEmployeeKey: actorEmployeeKey,
+        reason: body.reason.trim(),
+        assignedAt: occurredAt,
+        history: [historyEvent],
+      })
+      const [auditPersisted, historyProjectionPersisted] = await Promise.all([
+        persistRoleAuditProjection(auditEvent),
+        persistRoleHistoryProjection({
+          ...historyEvent,
+          assignmentId: assignment._id,
+          employeeKey: assignment.employeeKey,
+          roleCode: assignment.roleCode,
+        }),
+      ])
       response.status(201).json({ assignment: {
         id: assignment._id.toString(), employeeKey: assignment.employeeKey, roleCode: assignment.roleCode,
         scope: assignment.scope, assignedAt: assignment.assignedAt,
-      } })
+      }, auditPersisted, historyProjectionPersisted })
     } catch (error) {
       if (error?.code === 11000) {
         response.status(409).json({ error: 'This active role assignment already exists.' })
@@ -328,46 +345,64 @@ export function createAdminRouter({ mockAuthEnabled, idleMs }) {
       }
 
       const actorEmployeeKey = request.auth.user.employeeKey
-      const result = await withAdminTransaction(async (session) => {
-        const fresh = await RoleAssignment.findOne({ _id: current._id, status: 'active' }).session(session)
-        if (!fresh) return { status: 409, error: 'Role assignment has already changed.' }
-        if (normalizeRoleCode(fresh.roleCode) === 'super-admin') return { status: 409, error: 'The sole Super Admin cannot be revoked through the application. Contact V-Mart IT for recovery.' }
-
-        const now = new Date()
-        const revoked = await RoleAssignment.findOneAndUpdate(
-          { _id: fresh._id, status: 'active' },
-          { $set: { status: 'revoked', revokedAt: now } },
-          { returnDocument: 'after', session },
-        )
-        if (!revoked) return { status: 409, error: 'Role assignment has already changed.' }
-        await RoleAssignmentEvent.create([{
+      const now = new Date()
+      const auditEvent = createRoleAuditEvent({
+        actorEmployeeKey,
+        subjectEmployeeKey: current.employeeKey,
+        eventType: 'role_revoked',
+        reasonCode: 'explicit_admin_revocation',
+        route: request.path,
+        roleCode: current.roleCode,
+        scopeType: current.scope.type,
+        scopeId: current.scope.id,
+        occurredAt: now,
+      })
+      const historyEvent = {
+        eventId: auditEvent.eventId,
+        action: 'revoked',
+        previousScope: current.scope,
+        actorEmployeeKey,
+        reason: body.reason.trim(),
+        occurredAt: now,
+        auditEvent,
+      }
+      const revoked = await RoleAssignment.findOneAndUpdate(
+        { _id: current._id, status: 'active', roleCode: { $ne: 'super-admin' } },
+        { $set: { status: 'revoked', revokedAt: now }, $push: { history: historyEvent } },
+        { returnDocument: 'after', runValidators: true },
+      )
+      if (!revoked) {
+        await auditRoleDenial(request, {
+          reasonCode: 'role_assignment_changed_concurrently',
+          subjectEmployeeKey: current.employeeKey,
+          roleCode: current.roleCode,
+          scope: current.scope,
+        })
+        response.status(409).json({ error: 'Role assignment has already changed.' })
+        return
+      }
+      const [auditPersisted, historyProjectionPersisted] = await Promise.all([
+        persistRoleAuditProjection(auditEvent),
+        persistRoleHistoryProjection({
+          ...historyEvent,
           assignmentId: revoked._id,
           employeeKey: revoked.employeeKey,
           roleCode: revoked.roleCode,
-          action: 'revoked',
-          previousScope: revoked.scope,
-          actorEmployeeKey,
-          reason: body.reason.trim(),
-          occurredAt: now,
-        }], { session })
-        await writeAudit({
-          actorEmployeeKey,
-          subjectEmployeeKey: revoked.employeeKey,
-          eventType: 'role_revoked',
-          outcome: 'success',
-          reasonCode: 'explicit_admin_revocation',
-          roleCode: revoked.roleCode,
-          scopeType: revoked.scope.type,
-          scopeId: revoked.scope.id,
-        }, { session })
-        await invalidateEmployeeSessions(revoked.employeeKey, { actorEmployeeKey, reasonCode: 'role_assignment_revoked', session })
-        return { status: 200, assignmentId: revoked._id.toString() }
-      })
-      if (result.status !== 200) {
-        response.status(result.status).json({ error: result.error })
-        return
+        }),
+      ])
+      let sessionsInvalidated = true
+      try {
+        await invalidateEmployeeSessions(revoked.employeeKey, { actorEmployeeKey, reasonCode: 'role_assignment_revoked' })
+      } catch {
+        sessionsInvalidated = false
       }
-      response.json({ revoked: true, assignmentId: result.assignmentId })
+      response.json({
+        revoked: true,
+        assignmentId: revoked._id.toString(),
+        auditPersisted,
+        historyProjectionPersisted,
+        sessionsInvalidated,
+      })
     } catch (error) {
       response.status(503).json({ error: 'Role revocation could not be completed.' })
     }
@@ -386,64 +421,85 @@ export function createAdminRouter({ mockAuthEnabled, idleMs }) {
 
     try {
       const actorEmployeeKey = request.auth.user.employeeKey
-      const result = await withAdminTransaction(async (session) => {
-        const role = await RoleDefinition.findOne({ code: 'ld-admin', active: true }).session(session)
-        if (!role) return { status: 404, error: 'L&D Admin role definition not found.' }
-
-        const previousTrainingPermissions = role.permissions.filter((permission) => trainingPermissions.has(permission))
-        const preexistingPlatformPermissions = role.permissions.filter((permission) => permission.startsWith('platform.'))
-        const requested = new Set(body.permissions)
-        const nextPermissions = [
-          ...role.permissions.filter((permission) => !trainingPermissions.has(permission) && !permission.startsWith('platform.')),
-          ...body.permissions,
-        ]
-        const updated = await RoleDefinition.findOneAndUpdate(
-          { _id: role._id, version: role.version },
-          { $set: { permissions: nextPermissions }, $inc: { version: 1 } },
-          { returnDocument: 'after', session },
-        )
-        if (!updated) return { status: 409, error: 'L&D permissions changed concurrently; reload and retry.' }
-
-        for (const permissionKey of trainingPermissions) {
-          const wasGranted = previousTrainingPermissions.includes(permissionKey)
-          const isGranted = requested.has(permissionKey)
-          if (wasGranted !== isGranted) {
-            await writeAudit({
-              actorEmployeeKey,
-              eventType: 'role_permissions_updated',
-              outcome: 'success',
-              reasonCode: isGranted ? 'training_permission_granted' : 'training_permission_revoked',
-              permissionKey,
-              roleCode: 'ld-admin',
-            }, { session })
-          }
-        }
-        for (const permissionKey of preexistingPlatformPermissions) {
-          await writeAudit({
-            actorEmployeeKey,
-            eventType: 'role_permissions_updated',
-            outcome: 'success',
-            reasonCode: 'platform_permission_removed_from_ld_admin',
-            permissionKey,
-            roleCode: 'ld-admin',
-          }, { session })
-        }
-
-        const employeeKeys = await RoleAssignment.distinct('employeeKey', { roleCode: 'ld-admin', status: 'active', revokedAt: null }).session(session)
-        for (const employeeKey of employeeKeys) {
-          await invalidateEmployeeSessions(employeeKey, {
-            actorEmployeeKey,
-            reasonCode: 'training_permissions_changed',
-            session,
-          })
-        }
-        return { status: 200, roleCode: updated.code, permissions: updated.permissions, version: updated.version }
-      })
-      if (result.status !== 200) {
-        response.status(result.status).json({ error: result.error })
+      const role = await RoleDefinition.findOne({ code: 'ld-admin', active: true })
+      if (!role) {
+        response.status(404).json({ error: 'L&D Admin role definition not found.' })
         return
       }
-      response.json({ roleCode: result.roleCode, permissions: result.permissions, version: result.version })
+      if (role.permissionHistory.length >= 500) {
+        response.status(409).json({ error: 'L&D permission history requires archiving before another change.' })
+        return
+      }
+
+      const previousTrainingPermissions = role.permissions.filter((permission) => trainingPermissions.has(permission))
+      const preexistingPlatformPermissions = role.permissions.filter((permission) => permission.startsWith('platform.'))
+      const requested = new Set(body.permissions)
+      const nextPermissions = [
+        ...role.permissions.filter((permission) => !trainingPermissions.has(permission) && !permission.startsWith('platform.')),
+        ...body.permissions,
+      ]
+      const occurredAt = new Date()
+      const auditEvents = []
+      for (const permissionKey of trainingPermissions) {
+        const wasGranted = previousTrainingPermissions.includes(permissionKey)
+        const isGranted = requested.has(permissionKey)
+        if (wasGranted !== isGranted) {
+          auditEvents.push(createRoleAuditEvent({
+            actorEmployeeKey,
+            eventType: 'role_permissions_updated',
+            reasonCode: isGranted ? 'training_permission_granted' : 'training_permission_revoked',
+            permissionKey,
+            roleCode: 'ld-admin',
+            occurredAt,
+          }))
+        }
+      }
+      for (const permissionKey of preexistingPlatformPermissions) {
+        auditEvents.push(createRoleAuditEvent({
+          actorEmployeeKey,
+          eventType: 'role_permissions_updated',
+          reasonCode: 'platform_permission_removed_from_ld_admin',
+          permissionKey,
+          roleCode: 'ld-admin',
+          occurredAt,
+        }))
+      }
+
+      const permissionHistory = {
+        version: role.version + 1,
+        actorEmployeeKey,
+        reason: body.reason.trim(),
+        previousPermissions: role.permissions,
+        newPermissions: nextPermissions,
+        occurredAt,
+        auditEvents,
+      }
+      const updated = await RoleDefinition.findOneAndUpdate(
+        { _id: role._id, version: role.version },
+        { $set: { permissions: nextPermissions }, $inc: { version: 1 }, $push: { permissionHistory } },
+        { returnDocument: 'after', runValidators: true },
+      )
+      if (!updated) {
+        response.status(409).json({ error: 'L&D permissions changed concurrently; reload and retry.' })
+        return
+      }
+      const auditResults = await Promise.all(auditEvents.map(persistRoleAuditProjection))
+      let sessionsInvalidated = true
+      try {
+        const employeeKeys = await RoleAssignment.distinct('employeeKey', { roleCode: 'ld-admin', status: 'active', revokedAt: null })
+        for (const employeeKey of employeeKeys) {
+          await invalidateEmployeeSessions(employeeKey, { actorEmployeeKey, reasonCode: 'training_permissions_changed' })
+        }
+      } catch {
+        sessionsInvalidated = false
+      }
+      response.json({
+        roleCode: updated.code,
+        permissions: updated.permissions,
+        version: updated.version,
+        auditPersisted: auditResults.every(Boolean),
+        sessionsInvalidated,
+      })
     } catch {
       response.status(503).json({ error: 'L&D permissions could not be updated.' })
     }
@@ -454,19 +510,37 @@ export function createAdminRouter({ mockAuthEnabled, idleMs }) {
     if (!paging) return
 
     try {
-      const [records, total] = await Promise.all([
-        AuditLog.find({})
-          .select(AUDIT_FIELDS)
-          .sort({ occurredAt: -1, _id: -1 })
-          .skip(paging.skip)
-          .limit(paging.limit)
-          .lean(),
+      const [total, assignmentSources, roleSources] = await Promise.all([
         AuditLog.countDocuments({}),
+        RoleAssignment.find({ 'history.0': { $exists: true } }).select('history.auditEvent').lean(),
+        RoleDefinition.find({ 'permissionHistory.0': { $exists: true } }).select('permissionHistory.auditEvents').lean(),
       ])
+      const canonicalEventsById = new Map([
+        ...assignmentSources.flatMap((assignment) => (assignment.history ?? []).map((entry) => entry.auditEvent)),
+        ...roleSources.flatMap((role) => (role.permissionHistory ?? []).flatMap((entry) => entry.auditEvents)),
+      ].filter((event) => event?.eventId).map((event) => [event.eventId, event]))
+      const canonicalEvents = [...canonicalEventsById.values()]
+      const canonicalIds = [...canonicalEventsById.keys()]
+      const projectedIds = canonicalIds.length
+        ? new Set((await AuditLog.find({ eventId: { $in: canonicalIds } }).select('eventId').lean()).map(({ eventId }) => eventId))
+        : new Set()
+      const missingProjectionCount = canonicalIds.filter((eventId) => !projectedIds.has(eventId)).length
+      const records = await AuditLog.find({})
+        .select(AUDIT_FIELDS)
+        .sort({ occurredAt: -1, _id: -1 })
+        .limit(paging.skip + paging.limit + missingProjectionCount)
+        .lean()
+      const recordsById = new Map(records.map((record) => [record.eventId || record._id.toString(), record]))
+      for (const event of canonicalEvents) recordsById.set(event.eventId, event)
+      const mergedRecords = [...recordsById.values()].sort((left, right) => (
+        new Date(right.occurredAt).getTime() - new Date(left.occurredAt).getTime()
+        || String(right.eventId || right._id).localeCompare(String(left.eventId || left._id))
+      ))
+      const pageRecords = mergedRecords.slice(paging.skip, paging.skip + paging.limit)
 
       response.json({
-        items: records.map((record) => ({
-          id: record._id.toString(),
+        items: pageRecords.map((record) => ({
+          id: record.eventId || record._id.toString(),
           actorEmployeeKey: record.actorEmployeeKey ?? null,
           subjectEmployeeKey: record.subjectEmployeeKey ?? null,
           eventType: record.eventType,
@@ -481,8 +555,8 @@ export function createAdminRouter({ mockAuthEnabled, idleMs }) {
         })),
         page: paging.page,
         limit: paging.limit,
-        total,
-        totalPages: Math.ceil(total / paging.limit),
+        total: total + missingProjectionCount,
+        totalPages: Math.ceil((total + missingProjectionCount) / paging.limit),
       })
     } catch {
       response.status(503).json({ error: 'Audit history is temporarily unavailable.' })

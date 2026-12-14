@@ -1,13 +1,53 @@
 import { Router } from 'express'
 import AuthSession from '../models/AuthSession.js'
+import AppUser from '../models/AppUser.js'
+import LoginAttempt from '../models/LoginAttempt.js'
+import { getMockIdentityFixture } from '../dev/roleCatalog.js'
+import { getDevelopmentSuperAdminFixture } from '../dev/mockProvisioning.js'
 import { writeAudit } from '../security/audit.js'
-import { requireAuthentication, requireCsrf, requireLocalOrigin } from '../security/authentication.js'
+import { requireAuthentication, requireCsrf, requireLocalOrigin, requireTrustedOrigin } from '../security/authentication.js'
 import { clearSessionCookies, createSession, setSessionCookies } from '../security/session.js'
+import { hashValue } from '../security/session.js'
+import { hashPassword, verifyPassword } from '../security/passwords.js'
+import { effectiveGrants, requirePermission } from '../security/authorization.js'
 import { provisionMockIdentity } from '../dev/mockProvisioning.js'
 
-export function createAuthRouter({ mockAuthEnabled, idleMs, absoluteMs }) {
+const MAX_LOGIN_FAILURES = 5
+const LOGIN_LOCK_MS = 15 * 60 * 1000
+const LOGIN_WINDOW_MS = 30 * 60 * 1000
+const GENERIC_LOGIN_ERROR = 'Sign-in failed. Check your username and password or contact an administrator.'
+const dummyPasswordHash = hashPassword('not-a-real-user-password')
+
+async function failedLogin(key, now) {
+  let attempt = await LoginAttempt.findOne({ key })
+  if (attempt?.expiresAt <= now) {
+    await LoginAttempt.deleteOne({ _id: attempt._id })
+    attempt = null
+  }
+  if (attempt?.lockedUntil && attempt.lockedUntil > now) return true
+
+  attempt = await LoginAttempt.findOneAndUpdate(
+    { key },
+    { $inc: { failures: 1 }, $set: { expiresAt: new Date(now.getTime() + LOGIN_WINDOW_MS) } },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
+  )
+  if (attempt.failures >= MAX_LOGIN_FAILURES) {
+    await LoginAttempt.updateOne({ _id: attempt._id }, { $set: { lockedUntil: new Date(now.getTime() + LOGIN_LOCK_MS) } })
+    return true
+  }
+  return false
+}
+
+export function createAuthRouter({
+  mockAuthEnabled,
+  standaloneAuthEnabled = false,
+  idleMs,
+  absoluteMs,
+  secureCookies = false,
+  frontendOrigin = null,
+}) {
   const router = Router()
-  const authenticate = requireAuthentication({ enabled: mockAuthEnabled, idleMs })
+  const authenticate = requireAuthentication({ enabled: mockAuthEnabled || standaloneAuthEnabled, idleMs, secureCookies })
 
   if (mockAuthEnabled) {
     router.post('/mock', requireLocalOrigin, async (request, response) => {
@@ -33,6 +73,7 @@ export function createAuthRouter({ mockAuthEnabled, idleMs, absoluteMs }) {
           user,
           idleMs,
           absoluteMs,
+          authenticationMethod: 'development-mock',
         })
 
         try {
@@ -55,7 +96,7 @@ export function createAuthRouter({ mockAuthEnabled, idleMs, absoluteMs }) {
         }
 
         const maxAgeSeconds = Math.max(1, (expiresAt.getTime() - Date.now()) / 1000)
-        setSessionCookies(response, { sessionToken, csrfToken, maxAgeSeconds })
+        setSessionCookies(response, { sessionToken, csrfToken, maxAgeSeconds, secure: secureCookies })
         response.status(200).json({
           authenticated: true,
           authenticationMode: 'development-mock',
@@ -74,6 +115,113 @@ export function createAuthRouter({ mockAuthEnabled, idleMs, absoluteMs }) {
     router.post('/mock', (_request, response) => response.status(404).json({ error: 'Not found.' }))
   }
 
+  if (standaloneAuthEnabled) {
+    router.post('/login', requireTrustedOrigin(frontendOrigin), async (request, response) => {
+      const body = request.body
+      if (!body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).length !== 2
+        || typeof body.username !== 'string'
+        || typeof body.password !== 'string'
+        || body.username.trim().length < 1
+        || body.username.trim().length > 120
+        || body.password.length > 1024) {
+        response.status(401).json({ error: GENERIC_LOGIN_ERROR })
+        return
+      }
+
+      const employeeKey = body.username.trim().toUpperCase()
+      const attemptKey = hashValue(employeeKey)
+      const now = new Date()
+      try {
+        const existingAttempt = await LoginAttempt.findOne({ key: attemptKey })
+        if (existingAttempt?.lockedUntil && existingAttempt.lockedUntil > now) {
+          await verifyPassword(body.password, await dummyPasswordHash)
+          await writeAudit({ eventType: 'login_denied', outcome: 'denied', reasonCode: 'standalone_login_rate_limited', route: request.path })
+          response.status(401).json({ error: GENERIC_LOGIN_ERROR })
+          return
+        }
+
+        const user = await AppUser.findOne({ employeeKey }).select('+passwordHash')
+        const passwordMatches = await verifyPassword(body.password, user?.passwordHash ?? await dummyPasswordHash)
+        if (!user || !passwordMatches || user.status !== 'active' || !user.passwordHash) {
+          const locked = await failedLogin(attemptKey, now)
+          await writeAudit({
+            eventType: 'login_denied',
+            outcome: 'denied',
+            reasonCode: locked ? 'standalone_login_rate_limited' : 'standalone_credentials_rejected',
+            route: request.path,
+          })
+          response.status(401).json({ error: GENERIC_LOGIN_ERROR })
+          return
+        }
+
+        await LoginAttempt.deleteOne({ key: attemptKey })
+        const { session, sessionToken, csrfToken, expiresAt } = await createSession({
+          user,
+          idleMs,
+          absoluteMs,
+          authenticationMethod: 'standalone-password',
+        })
+        try {
+          await writeAudit({
+            actorEmployeeKey: user.employeeKey,
+            subjectEmployeeKey: user.employeeKey,
+            eventType: 'login_succeeded',
+            outcome: 'success',
+            reasonCode: 'standalone_password',
+            route: request.path,
+          })
+        } catch {
+          session.revokedAt = new Date()
+          await session.save()
+          response.status(503).json({ error: 'Authentication is temporarily unavailable.' })
+          return
+        }
+        setSessionCookies(response, {
+          sessionToken,
+          csrfToken,
+          maxAgeSeconds: Math.max(1, (expiresAt.getTime() - Date.now()) / 1000),
+          secure: secureCookies,
+        })
+        response.status(200).json({ authenticated: true, authenticationMode: 'standalone-password', expiresAt })
+      } catch {
+        response.status(503).json({ error: 'Authentication is temporarily unavailable.' })
+      }
+    })
+  } else {
+    router.post('/login', (_request, response) => response.status(404).json({ error: 'Not found.' }))
+  }
+
+  router.get('/me', authenticate, requirePermission('profile.read.self'), async (request, response) => {
+    try {
+      let profile = null
+      if (request.auth.session.authenticationMethod === 'development-mock') {
+        profile = getMockIdentityFixture(request.auth.user.employeeKey)
+          ?? (await getDevelopmentSuperAdminFixture(request.auth.user.employeeKey))?.fixture
+      }
+      const grants = await effectiveGrants(request.auth.user.employeeKey)
+      response.json({
+        employeeKey: request.auth.user.employeeKey,
+        displayName: profile?.displayName || request.auth.user.displayName || request.auth.user.employeeKey,
+        designation: profile?.designation || request.auth.user.designation || grants[0]?.label || 'Employee',
+        authenticationMode: request.auth.session.authenticationMethod,
+        syntheticIdentity: request.auth.session.authenticationMethod === 'development-mock',
+        expiresAt: request.auth.session.expiresAt,
+      })
+    } catch {
+      response.status(503).json({ error: 'Profile is temporarily unavailable.' })
+    }
+  })
+
+  router.get('/access', authenticate, requirePermission('roles.read.self'), async (request, response) => {
+    try {
+      const grants = await effectiveGrants(request.auth.user.employeeKey)
+      response.json({ roles: grants.map(({ roleCode, label, permissions, scope, grantSource }) => ({ roleCode, label, permissions, scope, grantSource })) })
+    } catch {
+      response.status(503).json({ error: 'Authorisation is temporarily unavailable.' })
+    }
+  })
+
   router.post('/logout', authenticate, requireCsrf, async (request, response) => {
     try {
       const now = new Date()
@@ -87,7 +235,7 @@ export function createAuthRouter({ mockAuthEnabled, idleMs, absoluteMs }) {
         reasonCode: 'user_logout',
         route: request.path,
       })
-      clearSessionCookies(response)
+      clearSessionCookies(response, { secure: secureCookies })
       response.status(200).json({ authenticated: false, message: 'Logged out.' })
     } catch {
       response.status(503).json({ error: 'Logout could not be completed.' })

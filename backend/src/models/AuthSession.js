@@ -6,7 +6,7 @@ const authSessionSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'AppUser', required: true, index: true },
   employeeKey: { type: String, required: true, index: true },
   authorizationVersion: { type: Number, required: true, min: 1 },
-  authenticationMethod: { type: String, enum: ['development-mock', 'peoplestrong-sso'], required: true },
+  authenticationMethod: { type: String, enum: ['development-mock', 'standalone-password', 'peoplestrong-sso'], required: true },
   issuedAt: { type: Date, required: true, default: Date.now },
   lastSeenAt: { type: Date, required: true, default: Date.now },
   idleExpiresAt: { type: Date, required: true },
