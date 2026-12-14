@@ -1,0 +1,21 @@
+import mongoose from 'mongoose'
+
+const auditLogSchema = new mongoose.Schema({
+  actorEmployeeKey: { type: String, default: null, index: true },
+  subjectEmployeeKey: { type: String, default: null, index: true },
+  eventType: {
+    type: String,
+    enum: ['login_succeeded', 'login_denied', 'logout', 'access_denied', 'session_expired', 'session_invalidated', 'role_granted', 'role_denied', 'role_revoked', 'role_permissions_updated', 'self_approval_denied', 'review_authorization_checked'],
+    required: true,
+  },
+  outcome: { type: String, enum: ['success', 'denied'], required: true },
+  reasonCode: { type: String, required: true, maxlength: 80 },
+  route: { type: String, maxlength: 180 },
+  permissionKey: { type: String, maxlength: 120 },
+  roleCode: { type: String, maxlength: 80 },
+  scopeType: { type: String, maxlength: 40 },
+  scopeId: { type: String, maxlength: 120 },
+  occurredAt: { type: Date, required: true, default: Date.now, index: true },
+}, { versionKey: false, strict: 'throw' })
+
+export default mongoose.models.AuditLog ?? mongoose.model('AuditLog', auditLogSchema, 'audit_logs')

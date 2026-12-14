@@ -1,0 +1,1324 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
+import mongoose from 'mongoose'
+import { resolveMockAuthEnabled } from '../src/config/env.js'
+import { createApp } from '../src/app.js'
+import AppUser from '../src/models/AppUser.js'
+import AuditLog from '../src/models/AuditLog.js'
+import AuthSession from '../src/models/AuthSession.js'
+import RoleAssignment from '../src/models/RoleAssignment.js'
+import RoleAssignmentEvent from '../src/models/RoleAssignmentEvent.js'
+import RoleDefinition from '../src/models/RoleDefinition.js'
+import ConversionChecklistTemplate from '../src/models/ConversionChecklistTemplate.js'
+import ConversionOjtAssignment from '../src/models/ConversionOjtAssignment.js'
+import ConversionOjtSubmission from '../src/models/ConversionOjtSubmission.js'
+import { invalidateEmployeeSessions } from '../src/security/sessionInvalidation.js'
+import { mongoTransactionsAvailable } from '../src/security/adminTransactions.js'
+import { mockRoleDefinitions } from '../src/dev/roleCatalog.js'
+import { provisionDevelopmentSuperAdmin } from '../src/dev/mockProvisioning.js'
+
+const testUri = 'mongodb://127.0.0.1:27017/vmart_digital_ojt_auth_test'
+const allModels = [AppUser, AuditLog, AuthSession, RoleAssignment, RoleAssignmentEvent, RoleDefinition, ConversionChecklistTemplate, ConversionOjtAssignment, ConversionOjtSubmission]
+let server
+let baseUrl
+let transactionsAvailable
+
+function cookiePair(setCookieLine) {
+  return setCookieLine.split(';', 1)[0]
+}
+
+function readCookies(response) {
+  return response.headers.getSetCookie().map(cookiePair)
+}
+
+function getCookie(cookies, name) {
+  return cookies.find((cookie) => cookie.startsWith(`${name}=`))?.slice(name.length + 1)
+}
+
+async function login(identityKey, origin = baseUrl) {
+  const response = await fetch(`${baseUrl}/api/auth/mock`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityKey }),
+  })
+  return { response, body: await response.json(), cookies: readCookies(response) }
+}
+
+async function apiRequest(path, { cookies = [], method = 'GET', body, csrf = true } = {}) {
+  const headers = { origin: baseUrl }
+  if (cookies.length) headers.cookie = cookies.join('; ')
+  if (body !== undefined) headers['content-type'] = 'application/json'
+  if (method !== 'GET' && csrf === true) {
+    const token = getCookie(cookies, 'vmart_dev_csrf')
+    if (token) headers['x-csrf-token'] = decodeURIComponent(token)
+  } else if (method !== 'GET' && typeof csrf === 'string') {
+    headers['x-csrf-token'] = csrf
+  }
+  const response = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  return { response, body: await response.json() }
+}
+
+async function grantAuditReadForTest(identityKey = 'associate-self') {
+  const session = await login(identityKey)
+  assert.equal(session.response.status, 200)
+  const employeeKey = session.body.user.employeeKey
+  const assignment = await RoleAssignment.create({
+    employeeKey,
+    roleCode: 'super-admin',
+    scope: { type: 'platform', id: 'test-platform' },
+    grantSource: 'explicit-admin',
+    status: 'active',
+    grantedByEmployeeKey: 'TEST-HARNESS',
+    reason: 'Isolated audit API test fixture.',
+  })
+  return { session, assignment }
+}
+
+async function createConversionTemplate(designation, items = [{ itemKey: 'sample-1', originalSerial: 1, order: 1, wording: 'Synthetic checklist wording.' }]) {
+  return ConversionChecklistTemplate.create({
+    code: `conversion-${designation}-test-v1`,
+    designation,
+    version: 1,
+    status: 'published',
+    title: 'Synthetic checklist fixture',
+    sourceSheet: designation === 'associate' ? 'Conversion Champ OJT' : 'FM-Conversion Coach OJT',
+    evaluationScale: [
+      { option: 'Always', marks: 2 },
+      { option: 'Sometimes', marks: 1 },
+      { option: 'Never', marks: 0 },
+    ],
+    sections: designation === 'associate' ? [{ name: 'Before Shift', order: 1, items }] : [],
+    items: designation === 'floor_manager' ? items : [],
+    marksVisibleToLearner: false,
+  })
+}
+
+describe('development authentication and authorization foundation', () => {
+  before(async () => {
+    await mongoose.connect(testUri, { serverSelectionTimeoutMS: 4000 })
+    transactionsAvailable = await mongoTransactionsAvailable()
+    for (const model of allModels) await model.syncIndexes()
+    const app = createApp({ nodeEnv: 'development', mockAuthEnabled: true })
+    server = app.listen(0, '127.0.0.1')
+    await new Promise((resolve, reject) => {
+      server.once('listening', resolve)
+      server.once('error', reject)
+    })
+    baseUrl = `http://127.0.0.1:${server.address().port}`
+  })
+
+  beforeEach(async () => {
+    await Promise.all(allModels.map((model) => model.deleteMany({})))
+  })
+
+  afterEach(async () => {
+    await Promise.all(allModels.map((model) => model.deleteMany({})))
+  })
+
+  after(async () => {
+    if (server?.listening) await new Promise((resolve) => server.close(resolve))
+    await mongoose.connection.dropDatabase()
+    await mongoose.disconnect()
+  })
+
+  it('is disabled unless explicitly enabled in development and refuses production mock mode', () => {
+    assert.equal(resolveMockAuthEnabled('development'), false)
+    assert.equal(resolveMockAuthEnabled('development', 'false'), false)
+    assert.equal(resolveMockAuthEnabled('development', 'true'), true)
+    assert.throws(() => resolveMockAuthEnabled('production', 'true'), /only be enabled when NODE_ENV is development/)
+    assert.throws(() => createApp({ nodeEnv: 'production', mockAuthEnabled: true }), /only be enabled when NODE_ENV is development/)
+  })
+
+  it('does not expose mock or protected test endpoints when mock mode is disabled', async () => {
+    const disabledApp = createApp({ nodeEnv: 'development', mockAuthEnabled: false })
+    const disabledServer = disabledApp.listen(0, '127.0.0.1')
+    await new Promise((resolve, reject) => {
+      disabledServer.once('listening', resolve)
+      disabledServer.once('error', reject)
+    })
+    try {
+      const port = disabledServer.address().port
+      const mockResponse = await fetch(`http://127.0.0.1:${port}/api/auth/mock`, { method: 'POST' })
+      const protectedResponse = await fetch(`http://127.0.0.1:${port}/api/dev/protected/me`)
+      const adminResponse = await fetch(`http://127.0.0.1:${port}/api/admin/role-catalog`)
+      const checklistResponse = await fetch(`http://127.0.0.1:${port}/api/conversion/checklists`)
+      assert.equal(mockResponse.status, 404)
+      assert.equal(protectedResponse.status, 404)
+      assert.equal(adminResponse.status, 503)
+      assert.equal(checklistResponse.status, 503)
+    } finally {
+      await new Promise((resolve) => disabledServer.close(resolve))
+    }
+  })
+
+  it('rejects unauthenticated access and does not accept arbitrary identities, IDs, or roles', async () => {
+    const unauthenticated = await apiRequest('/api/dev/protected/me')
+    assert.equal(unauthenticated.response.status, 401)
+
+    const nonLocalOrigin = await fetch(`${baseUrl}/api/auth/mock`, {
+      method: 'POST',
+      headers: { origin: 'https://untrusted.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ identityKey: 'associate-self' }),
+    })
+    assert.equal(nonLocalOrigin.status, 403)
+
+    const arbitraryFields = await fetch(`${baseUrl}/api/auth/mock`, {
+      method: 'POST',
+      headers: { origin: baseUrl, 'content-type': 'application/json' },
+      body: JSON.stringify({ employeeId: 'REAL-EMPLOYEE', role: 'super-admin' }),
+    })
+    assert.equal(arbitraryFields.status, 400)
+
+    const unknownIdentity = await login('REAL-EMPLOYEE-001')
+    assert.equal(unknownIdentity.response.status, 401)
+    const inheritedKeyIdentity = await login('toString')
+    assert.equal(inheritedKeyIdentity.response.status, 401)
+    assert.equal(await AppUser.countDocuments({}), 0)
+    assert.equal(await RoleAssignment.countDocuments({}), 0)
+  })
+
+  it('allows only the configured Vite origin with credentialed CORS and retains CSRF protection', async () => {
+    const viteOrigin = 'http://127.0.0.1:5173'
+    const preflight = await fetch(`${baseUrl}/api/auth/mock`, {
+      method: 'OPTIONS', headers: { origin: viteOrigin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' },
+    })
+    assert.equal(preflight.status, 204)
+    assert.equal(preflight.headers.get('access-control-allow-origin'), viteOrigin)
+    assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true')
+    assert.match(preflight.headers.get('access-control-allow-methods'), /PUT/)
+
+    const session = await login('associate-self', viteOrigin)
+    assert.equal(session.response.status, 200)
+    assert.equal(session.response.headers.get('access-control-allow-origin'), viteOrigin)
+    const profile = await fetch(`${baseUrl}/api/dev/protected/me`, { headers: { origin: viteOrigin, cookie: session.cookies.join('; ') } })
+    assert.equal(profile.status, 200)
+    const deniedOrigin = await fetch(`${baseUrl}/api/auth/mock`, { method: 'POST', headers: { origin: 'http://localhost:5173', 'content-type': 'application/json' }, body: JSON.stringify({ identityKey: 'associate-self' }) })
+    assert.equal(deniedOrigin.status, 403)
+  })
+
+  it('provides only each predefined identity’s assigned role through the backend access endpoint', async () => {
+    const cases = [
+      ['associate-self', 'associate'], ['associate-store-a', 'associate'], ['associate-store-b', 'associate'],
+      ['floor-manager-self', 'floor-manager'], ['floor-manager-store-b', 'floor-manager'], ['store-manager-north-a', 'store-manager'],
+      ['store-manager-south-b', 'store-manager'], ['regional-manager-north', 'regional-manager'],
+      ['zonal-trainer-north', 'zonal-trainer'], ['ld-admin-org', 'ld-admin'],
+    ]
+    for (const [identityKey, roleCode] of cases) {
+      const session = await login(identityKey)
+      assert.equal(session.response.status, 200, `${identityKey} login`)
+      const access = await apiRequest('/api/dev/protected/access', { cookies: session.cookies })
+      assert.equal(access.response.status, 200, `${identityKey} access`)
+      assert.deepEqual([...new Set(access.body.roles.map((role) => role.roleCode))], [roleCode])
+      if (roleCode === 'floor-manager') {
+        assert.ok(access.body.roles.some((role) => role.scope.type === 'store' && role.permissions.includes('conversion.review.store')))
+      }
+    }
+  })
+
+  it('keeps audit history behind authentication and the existing platform.audit.read permission', async () => {
+    assert.ok(mockRoleDefinitions.find((role) => role.code === 'super-admin')?.permissions.includes('platform.audit.read'))
+
+    const unauthenticated = await apiRequest('/api/admin/audit-history')
+    assert.equal(unauthenticated.response.status, 401)
+
+    const associate = await login('associate-self')
+    const forbidden = await apiRequest('/api/admin/audit-history', { cookies: associate.cookies })
+    assert.equal(forbidden.response.status, 403)
+
+    const { session } = await grantAuditReadForTest()
+    await AuditLog.create({
+      actorEmployeeKey: 'TEST-ACTOR',
+      subjectEmployeeKey: 'TEST-SUBJECT',
+      eventType: 'role_granted',
+      outcome: 'success',
+      reasonCode: 'test_event',
+      permissionKey: 'platform.audit.read',
+      roleCode: 'super-admin',
+      scopeType: 'platform',
+      scopeId: 'test-platform',
+      occurredAt: new Date('2026-01-01T00:00:00.000Z'),
+    })
+    const authorized = await apiRequest('/api/admin/audit-history', { cookies: session.cookies })
+    assert.equal(authorized.response.status, 200)
+    assert.equal(authorized.body.page, 1)
+    assert.equal(authorized.body.limit, 25)
+    assert.ok(authorized.body.items.some((item) => item.eventType === 'role_granted' && item.actorEmployeeKey === 'TEST-ACTOR'))
+  })
+
+  it('denies unauthenticated and insufficient-permission role mutations', async () => {
+    const { assignment } = await grantAuditReadForTest()
+    const associate = await login('associate-store-a')
+    const employeeKey = associate.body.user.employeeKey
+    const initialAssignmentCount = await RoleAssignment.countDocuments({ employeeKey, roleCode: 'associate', status: 'active' })
+    const grantBody = { employeeKey, roleCode: 'associate', scope: { type: 'self', id: employeeKey }, reason: 'Approved test change.' }
+    const mutationRequests = [
+      ['/api/admin/role-assignments', 'POST', grantBody],
+      [`/api/admin/role-assignments/${assignment._id}`, 'DELETE', { reason: 'Test revoke.' }],
+      ['/api/admin/roles/ld-admin/training-permissions', 'PUT', { permissions: [], reason: 'Test permission edit.' }],
+    ]
+
+    for (const [path, method, body] of mutationRequests) {
+      let result = await apiRequest(path, { method, body })
+      assert.equal(result.response.status, 401, `unauthenticated ${method} ${path}`)
+      result = await apiRequest(path, { method, cookies: associate.cookies, body })
+      assert.equal(result.response.status, 403, `associate ${method} ${path}`)
+    }
+    assert.equal(await RoleAssignment.countDocuments({ employeeKey, roleCode: 'associate', status: 'active' }), initialAssignmentCount)
+  })
+
+  it('requires valid CSRF tokens on every admin mutation and leaves GET admin routes token-free', async () => {
+    const { session, assignment } = await grantAuditReadForTest()
+    const employeeKey = session.body.user.employeeKey
+    const mutationRequests = [
+      ['/api/admin/role-assignments', 'POST', { employeeKey, roleCode: 'associate', scope: { type: 'self', id: employeeKey }, reason: 'CSRF coverage test.' }],
+      [`/api/admin/role-assignments/${assignment._id}`, 'DELETE', { reason: 'CSRF coverage test.' }],
+      ['/api/admin/roles/ld-admin/training-permissions', 'PUT', { permissions: [], reason: 'CSRF coverage test.' }],
+    ]
+
+    for (const [path, method, body] of mutationRequests) {
+      const missingToken = await apiRequest(path, { method, body, cookies: session.cookies, csrf: false })
+      assert.equal(missingToken.response.status, 403, `missing CSRF token ${method} ${path}`)
+      const invalidToken = await apiRequest(path, { method, body, cookies: session.cookies, csrf: 'invalid-csrf-token' })
+      assert.equal(invalidToken.response.status, 403, `invalid CSRF token ${method} ${path}`)
+    }
+
+    const catalog = await apiRequest('/api/admin/role-catalog', { cookies: session.cookies })
+    assert.equal(catalog.response.status, 200)
+    const history = await apiRequest(`/api/admin/users/${employeeKey}/role-history`, { cookies: session.cookies })
+    assert.equal(history.response.status, 200)
+    const audit = await apiRequest('/api/admin/audit-history', { cookies: session.cookies })
+    assert.equal(audit.response.status, 200)
+  })
+
+  it('valid CSRF tokens reach existing admin authorization checks', async () => {
+    const associate = await login('associate-self')
+    const employeeKey = associate.body.user.employeeKey
+    const mutationRequests = [
+      ['/api/admin/role-assignments', 'POST', { employeeKey, roleCode: 'associate', scope: { type: 'self', id: employeeKey }, reason: 'Authorization coverage test.' }],
+      ['/api/admin/role-assignments/000000000000000000000001', 'DELETE', { reason: 'Authorization coverage test.' }],
+      ['/api/admin/roles/ld-admin/training-permissions', 'PUT', { permissions: [], reason: 'Authorization coverage test.' }],
+    ]
+
+    for (const [path, method, body] of mutationRequests) {
+      const result = await apiRequest(path, { method, body, cookies: associate.cookies })
+      assert.equal(result.response.status, 403)
+      assert.ok(await AuditLog.exists({ eventType: 'access_denied', reasonCode: 'permission_missing', route: path.replace('/api/admin', '') }))
+    }
+  })
+
+  it('bounds audit pagination and rejects invalid page values', async () => {
+    const { session } = await grantAuditReadForTest()
+    await AuditLog.insertMany(Array.from({ length: 105 }, (_, index) => ({
+      eventType: 'access_denied',
+      outcome: 'denied',
+      reasonCode: `pagination_${index}`,
+      occurredAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)),
+    })))
+
+    let result = await apiRequest('/api/admin/audit-history?limit=999', { cookies: session.cookies })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.limit, 100)
+    assert.equal(result.body.items.length, 100)
+    assert.equal(result.body.page, 1)
+
+    result = await apiRequest('/api/admin/audit-history?page=2&limit=2', { cookies: session.cookies })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.page, 2)
+    assert.equal(result.body.limit, 2)
+    assert.equal(result.body.items.length, 2)
+    assert.ok(result.body.total >= 105)
+
+    result = await apiRequest('/api/admin/audit-history?page=1001', { cookies: session.cookies })
+    assert.equal(result.response.status, 400)
+    result = await apiRequest('/api/admin/audit-history?limit=0', { cookies: session.cookies })
+    assert.equal(result.response.status, 400)
+  })
+
+  it('projects only approved audit fields and excludes token and credential-like data', async () => {
+    const { session } = await grantAuditReadForTest()
+    await AuditLog.collection.insertOne({
+      actorEmployeeKey: 'TEST-ACTOR',
+      eventType: 'access_denied',
+      outcome: 'denied',
+      reasonCode: 'sensitive_projection_test',
+      occurredAt: new Date(),
+      sessionToken: 'must-not-return',
+      cookie: 'must-not-return',
+      credentials: { password: 'must-not-return' },
+      secret: 'must-not-return',
+    })
+
+    const result = await apiRequest('/api/admin/audit-history', { cookies: session.cookies })
+    assert.equal(result.response.status, 200)
+    const serialized = JSON.stringify(result.body)
+    for (const sensitiveField of ['sessionToken', 'cookie', 'credentials', 'password', 'secret']) {
+      assert.equal(serialized.includes(sensitiveField), false)
+    }
+    assert.deepEqual(Object.keys(result.body.items[0]).sort(), [
+      'actorEmployeeKey', 'eventType', 'id', 'occurredAt', 'outcome', 'reasonCode',
+      'subjectEmployeeKey', 'route', 'permissionKey', 'roleCode', 'scopeType', 'scopeId',
+    ].sort())
+  })
+
+  it('provides a protected role catalog and searches only existing application users', async () => {
+    for (const role of mockRoleDefinitions) {
+      if (role.code !== 'super-admin') assert.equal(role.permissions.some((permission) => permission.startsWith('platform.')), false)
+    }
+    const associate = await login('associate-self')
+    let result = await apiRequest('/api/admin/role-catalog', { cookies: associate.cookies })
+    assert.equal(result.response.status, 403)
+
+    const { session } = await grantAuditReadForTest()
+    result = await apiRequest('/api/admin/role-catalog', { cookies: session.cookies })
+    assert.equal(result.response.status, 200)
+    const superAdminRole = result.body.roles.find((role) => role.code === 'super-admin')
+    assert.ok(superAdminRole.permissions.includes('training.content.manage'))
+    assert.ok(superAdminRole.permissions.includes('platform.role_assignment.manage'))
+
+    await RoleDefinition.updateOne(
+      { code: 'super-admin' },
+      { $set: { version: 1, permissions: superAdminRole.permissions.filter((permission) => !permission.startsWith('training.')) } },
+    )
+    await login('floor-manager-self')
+    const migratedSuperAdmin = await RoleDefinition.findOne({ code: 'super-admin' }).lean()
+    assert.equal(migratedSuperAdmin.version, 2)
+    assert.ok(migratedSuperAdmin.permissions.includes('training.content.manage'))
+
+    result = await apiRequest('/api/admin/users?search=TEST-ASSOCIATE', { cookies: session.cookies })
+    assert.equal(result.response.status, 200)
+    assert.ok(result.body.items.some((user) => user.employeeKey === 'TEST-ASSOCIATE-001'))
+    assert.equal(Object.hasOwn(result.body.items[0], 'identityLinks'), false)
+    result = await apiRequest('/api/admin/users?search=x', { cookies: session.cookies })
+    assert.equal(result.response.status, 400)
+  })
+
+  it('assigns roles only to existing active users, records history and audit, and invalidates sessions on revocation', async () => {
+    const { session: admin } = await grantAuditReadForTest()
+    const target = await login('floor-manager-self')
+    const employeeKey = target.body.user.employeeKey
+    const grantBody = {
+      employeeKey,
+      roleCode: 'associate',
+      scope: { type: 'self', id: employeeKey },
+      reason: 'Approved test assignment.',
+    }
+
+    let result = await apiRequest('/api/admin/role-assignments', { method: 'POST', cookies: admin.cookies, body: grantBody })
+    if (!transactionsAvailable) {
+      assert.equal(result.response.status, 503)
+      assert.equal(await RoleAssignment.countDocuments({ employeeKey, roleCode: 'associate', status: 'active' }), 0)
+      assert.equal(await RoleAssignmentEvent.countDocuments({ employeeKey, roleCode: 'associate' }), 0)
+      assert.equal(await AuditLog.countDocuments({ eventType: 'role_granted', subjectEmployeeKey: employeeKey, reasonCode: 'explicit_admin_grant' }), 0)
+      return
+    }
+    assert.equal(result.response.status, 201)
+    const assignmentId = result.body.assignment.id
+    result = await apiRequest('/api/admin/role-assignments', { method: 'POST', cookies: admin.cookies, body: grantBody })
+    assert.equal(result.response.status, 409)
+
+    result = await apiRequest(`/api/admin/users/${employeeKey}/role-history`, { cookies: admin.cookies })
+    assert.equal(result.response.status, 200)
+    assert.ok(result.body.items.some((event) => event.action === 'granted' && event.roleCode === 'associate'))
+    assert.ok(await AuditLog.exists({ eventType: 'role_granted', subjectEmployeeKey: employeeKey, reasonCode: 'explicit_admin_grant' }))
+
+    result = await apiRequest(`/api/admin/role-assignments/${assignmentId}`, {
+      method: 'DELETE', cookies: admin.cookies, body: { reason: 'Assignment no longer required.' },
+    })
+    assert.equal(result.response.status, 200)
+    assert.ok(await AuditLog.exists({ eventType: 'role_revoked', subjectEmployeeKey: employeeKey }))
+    const afterRevocation = await apiRequest('/api/dev/protected/me', { cookies: target.cookies })
+    assert.equal(afterRevocation.response.status, 401)
+  })
+
+  it('fails closed without MongoDB transactions before grant, revoke, or L&D permission writes', { skip: transactionsAvailable }, async () => {
+    const { session: admin } = await grantAuditReadForTest()
+    const target = await login('floor-manager-self')
+    const employeeKey = target.body.user.employeeKey
+    const existingAssignment = await RoleAssignment.findOne({ employeeKey, roleCode: 'floor-manager', status: 'active' })
+    assert.ok(existingAssignment)
+
+    let result = await apiRequest('/api/admin/role-assignments', {
+      method: 'POST', cookies: admin.cookies,
+      body: { employeeKey, roleCode: 'associate', scope: { type: 'self', id: employeeKey }, reason: 'Transaction test grant.' },
+    })
+    assert.equal(result.response.status, 503)
+    assert.equal(await RoleAssignment.countDocuments({ employeeKey, roleCode: 'associate', status: 'active' }), 0)
+
+    result = await apiRequest(`/api/admin/role-assignments/${existingAssignment._id}`, {
+      method: 'DELETE', cookies: admin.cookies, body: { reason: 'Transaction test revoke.' },
+    })
+    assert.equal(result.response.status, 503)
+    assert.equal((await RoleAssignment.findById(existingAssignment._id)).status, 'active')
+    assert.equal(await AuditLog.countDocuments({ eventType: 'role_revoked', subjectEmployeeKey: employeeKey, reasonCode: 'explicit_admin_revocation' }), 0)
+    assert.equal((await apiRequest('/api/dev/protected/me', { cookies: target.cookies })).response.status, 200)
+
+    const before = await RoleDefinition.findOne({ code: 'ld-admin' }).lean()
+    result = await apiRequest('/api/admin/roles/ld-admin/training-permissions', {
+      method: 'PUT', cookies: admin.cookies,
+      body: { permissions: [], reason: 'Transaction test permission update.' },
+    })
+    assert.equal(result.response.status, 503)
+    const after = await RoleDefinition.findOne({ code: 'ld-admin' }).lean()
+    assert.deepEqual(after.permissions, before.permissions)
+    assert.equal(after.version, before.version)
+    assert.equal(await AuditLog.countDocuments({ eventType: 'role_permissions_updated', roleCode: 'ld-admin' }), 0)
+  })
+
+  it('rejects invalid role/scope assignments and protects the sole Super Admin', async () => {
+    const { session: admin, assignment: adminAssignment } = await grantAuditReadForTest()
+    const target = await login('associate-store-a')
+    const employeeKey = target.body.user.employeeKey
+    const baseBody = { employeeKey, scope: { type: 'self', id: employeeKey }, reason: 'Test role assignment.' }
+
+    let result = await apiRequest('/api/admin/role-assignments', {
+      method: 'POST', cookies: admin.cookies, body: { ...baseBody, roleCode: 'not-a-role' },
+    })
+    assert.equal(result.response.status, 400)
+    result = await apiRequest('/api/admin/role-assignments', {
+      method: 'POST', cookies: admin.cookies, body: { ...baseBody, roleCode: 'associate', scope: { type: 'self', id: 'OTHER-EMPLOYEE' } },
+    })
+    assert.equal(result.response.status, 400)
+
+    await AppUser.updateOne({ employeeKey }, { $set: { status: 'disabled' } })
+    result = await apiRequest('/api/admin/role-assignments', {
+      method: 'POST', cookies: admin.cookies, body: { ...baseBody, roleCode: 'associate' },
+    })
+    assert.equal(result.response.status, 409)
+    await AppUser.updateOne({ employeeKey }, { $set: { status: 'active', identityLinks: [] } })
+    result = await apiRequest('/api/admin/role-assignments', {
+      method: 'POST', cookies: admin.cookies, body: { ...baseBody, roleCode: 'associate' },
+    })
+    assert.equal(result.response.status, 409)
+    await AppUser.updateOne({ employeeKey }, { $set: { status: 'active', identityLinks: [{ issuer: 'urn:test:linked-identity', subject: 'test-subject' }] } })
+    for (const reason of ['password=hunter2', 'Bearer top.secret.value', 'mongodb://user:secret@host/db', 'vmart_dev_session=abc123']) {
+      result = await apiRequest('/api/admin/role-assignments', {
+        method: 'POST', cookies: admin.cookies, body: { ...baseBody, roleCode: 'associate', reason },
+      })
+      assert.equal(result.response.status, 400, 'sensitive reason text must be rejected')
+    }
+    result = await apiRequest('/api/admin/role-assignments', {
+      method: 'POST', cookies: admin.cookies, body: { ...baseBody, roleCode: 'super-admin' },
+    })
+    assert.equal(result.response.status, 409)
+    for (const roleCode of ['Super-Admin', 'SUPER-ADMIN', ' super-admin ', '\tSuper-Admin\t', 'SuPeR-AdMiN']) {
+      result = await apiRequest('/api/admin/role-assignments', {
+        method: 'POST', cookies: admin.cookies,
+        body: { ...baseBody, roleCode, scope: { type: 'platform', id: 'test-platform' } },
+      })
+      assert.equal(result.response.status, 409, `normalized ${roleCode} must be denied`)
+    }
+    assert.equal(await RoleAssignment.countDocuments({ roleCode: 'super-admin', status: 'active' }), 1)
+
+    result = await apiRequest(`/api/admin/role-assignments/${adminAssignment._id}`, {
+      method: 'DELETE', cookies: admin.cookies, body: { reason: 'Attempted sole-admin removal.' },
+    })
+    assert.equal(result.response.status, 409)
+    assert.equal((await RoleAssignment.findById(adminAssignment._id)).status, 'active')
+    assert.ok(await AuditLog.exists({ eventType: 'role_denied', reasonCode: 'sole_super_admin_protected' }))
+
+    result = await apiRequest('/api/admin/role-assignments', {
+      method: 'POST', cookies: admin.cookies,
+      body: { ...baseBody, roleCode: 'store-manager', scope: { type: 'store', id: 'UNVERIFIED-STORE' } },
+    })
+    assert.equal(result.response.status, 503)
+  })
+
+  it('redacts sensitive text in legacy role-history reasons', async () => {
+    const { session: admin } = await grantAuditReadForTest()
+    const employeeKey = 'TEST-LEGACY-REASON'
+    await RoleAssignmentEvent.collection.insertOne({
+      assignmentId: new mongoose.Types.ObjectId(),
+      employeeKey,
+      roleCode: 'associate',
+      action: 'granted',
+      actorEmployeeKey: 'TEST-ACTOR',
+      reason: 'Approved by IT; password=hunter2; Bearer top.secret.value',
+      occurredAt: new Date(),
+    })
+    const result = await apiRequest(`/api/admin/users/${employeeKey}/role-history`, { cookies: admin.cookies })
+    assert.equal(result.response.status, 200)
+    const reason = result.body.items[0].reason
+    assert.match(reason, /password=\[redacted\]/)
+    assert.match(reason, /Bearer \[redacted\]/)
+    assert.equal(reason.includes('hunter2'), false)
+    assert.equal(reason.includes('top.secret.value'), false)
+  })
+
+  it('keeps L&D Admin out of platform administration while allowing Super Admin to control its training permissions', async () => {
+    const ldAdmin = await login('ld-admin-org')
+    await RoleDefinition.updateOne({ code: 'ld-admin' }, { $addToSet: { permissions: 'platform.settings.manage' }, $inc: { version: 1 } })
+    const ldAccess = await apiRequest('/api/dev/protected/access', { cookies: ldAdmin.cookies })
+    assert.equal(ldAccess.response.status, 200)
+    assert.equal(ldAccess.body.roles[0].permissions.some((permission) => permission.startsWith('platform.')), false)
+    let result = await apiRequest('/api/admin/role-catalog', { cookies: ldAdmin.cookies })
+    assert.equal(result.response.status, 403)
+
+    const { session: admin } = await grantAuditReadForTest()
+    result = await apiRequest('/api/admin/role-catalog', { cookies: admin.cookies })
+    assert.equal(result.body.roles.find((role) => role.code === 'ld-admin').permissions.includes('platform.role_assignment.manage'), false)
+
+    result = await apiRequest('/api/admin/roles/ld-admin/training-permissions', {
+      method: 'PUT', cookies: admin.cookies,
+      body: { permissions: ['training.reports.read.organisation'], reason: 'Limit L&D to approved reports.' },
+    })
+    if (!transactionsAvailable) {
+      assert.equal(result.response.status, 503)
+      const unchangedRole = await RoleDefinition.findOne({ code: 'ld-admin' }).lean()
+      assert.ok(unchangedRole.permissions.includes('platform.settings.manage'))
+      assert.equal(await AuditLog.countDocuments({ eventType: 'role_permissions_updated', roleCode: 'ld-admin' }), 0)
+    } else {
+      assert.equal(result.response.status, 200)
+      assert.equal(result.body.permissions.includes('training.content.manage'), false)
+      assert.equal(result.body.permissions.some((permission) => permission.startsWith('platform.')), false)
+      assert.ok(await AuditLog.exists({ eventType: 'role_permissions_updated', roleCode: 'ld-admin', permissionKey: 'training.content.manage' }))
+      assert.ok(await AuditLog.exists({ eventType: 'role_permissions_updated', roleCode: 'ld-admin', permissionKey: 'platform.settings.manage', reasonCode: 'platform_permission_removed_from_ld_admin' }))
+      result = await apiRequest('/api/dev/protected/me', { cookies: ldAdmin.cookies })
+      assert.equal(result.response.status, 401)
+    }
+
+    result = await apiRequest('/api/admin/roles/ld-admin/training-permissions', {
+      method: 'PUT', cookies: admin.cookies,
+      body: { permissions: ['platform.settings.manage'], reason: 'Must reject platform permission delegation.' },
+    })
+    assert.equal(result.response.status, 400)
+  })
+
+  it('authenticates only a predefined synthetic user and returns only that user’s role and permissions', async () => {
+    const session = await login('associate-self')
+    assert.equal(session.response.status, 200)
+    assert.equal(session.body.authenticationMode, 'development-mock')
+    assert.equal(session.body.user.employeeKey, 'TEST-ASSOCIATE-001')
+    assert.equal(session.body.user.displayName, 'Synthetic Associate 001')
+    assert.equal(Object.hasOwn(session.body, 'sessionToken'), false)
+    assert.equal(Object.hasOwn(session.body, 'csrfToken'), false)
+
+    const profile = await apiRequest('/api/dev/protected/me', { cookies: session.cookies })
+    assert.equal(profile.response.status, 200)
+    assert.equal(profile.body.syntheticIdentity, true)
+    assert.ok(Number.isFinite(Date.parse(profile.body.expiresAt)))
+
+    const access = await apiRequest('/api/dev/protected/access', { cookies: session.cookies })
+    assert.equal(access.response.status, 200)
+    assert.deepEqual(access.body.roles.map((role) => role.roleCode), ['associate'])
+    assert.ok(access.body.roles[0].permissions.includes('conversion.assignment.submit.self'))
+    assert.ok(!access.body.roles[0].permissions.includes('conversion.review.store'))
+
+    const definitions = await RoleDefinition.find().lean()
+    assert.ok(definitions.some((role) => role.code === 'super-admin'))
+    assert.equal(await RoleAssignment.countDocuments({ roleCode: 'super-admin' }), 0)
+    assert.equal(await AppUser.countDocuments({ employeeKey: { $regex: /^(?!TEST-)/ } }), 0)
+    assert.equal(await RoleAssignmentEvent.countDocuments({ action: 'granted', actorEmployeeKey: 'SYSTEM:development-mock' }), 1)
+  })
+
+  it('provisions and authenticates a local Super Admin only after explicit development bootstrap', async () => {
+    const email = 'dev-admin@example.test'
+    const identityKey = `development-super-admin:${email}`
+    const unprovisioned = await login(identityKey)
+    assert.equal(unprovisioned.response.status, 401)
+
+    const created = await provisionDevelopmentSuperAdmin({
+      email: ` ${email.toUpperCase()} `,
+      nodeEnv: 'development',
+      mockAuthEnabled: true,
+      mongodbUri: testUri,
+    })
+    assert.match(created.employeeKey, /^DEV-SUPER-ADMIN-[A-F0-9]{12}$/)
+    await provisionDevelopmentSuperAdmin({
+      email,
+      nodeEnv: 'development',
+      mockAuthEnabled: true,
+      mongodbUri: testUri,
+    })
+    assert.equal(await RoleAssignment.countDocuments({ employeeKey: created.employeeKey, roleCode: 'super-admin', status: 'active' }), 1)
+
+    const session = await login(identityKey)
+    assert.equal(session.response.status, 200)
+    const profile = await apiRequest('/api/dev/protected/me', { cookies: session.cookies })
+    assert.equal(profile.response.status, 200)
+    assert.equal(profile.body.designation, 'Super Admin')
+    assert.equal(profile.body.displayName, 'Development Super Admin')
+    const access = await apiRequest('/api/dev/protected/access', { cookies: session.cookies })
+    assert.equal(access.response.status, 200)
+    assert.ok(access.body.roles.some((role) => role.roleCode === 'super-admin' && role.permissions.includes('platform.role_assignment.manage')))
+    const catalog = await apiRequest('/api/admin/role-catalog', { cookies: session.cookies })
+    assert.equal(catalog.response.status, 200)
+
+    await assert.rejects(provisionDevelopmentSuperAdmin({
+      email,
+      nodeEnv: 'production',
+      mockAuthEnabled: true,
+      mongodbUri: testUri,
+    }))
+    await assert.rejects(provisionDevelopmentSuperAdmin({
+      email,
+      nodeEnv: 'development',
+      mockAuthEnabled: true,
+      mongodbUri: 'mongodb://example.invalid:27017/vmart_digital_ojt',
+    }))
+  })
+
+  it('grants only the exact store, region, and zone scopes assigned to the synthetic identity', async () => {
+    const storeManager = await login('store-manager-north-a')
+    let result = await apiRequest('/api/dev/protected/scopes/store/TEST-STORE-NORTH-A', { cookies: storeManager.cookies })
+    assert.equal(result.response.status, 200)
+    result = await apiRequest('/api/dev/protected/scopes/store/TEST-STORE-SOUTH-B', { cookies: storeManager.cookies })
+    assert.equal(result.response.status, 403)
+
+    const regionalManager = await login('regional-manager-north')
+    result = await apiRequest('/api/dev/protected/scopes/region/TEST-REGION-NORTH', { cookies: regionalManager.cookies })
+    assert.equal(result.response.status, 200)
+    result = await apiRequest('/api/dev/protected/scopes/region/TEST-REGION-SOUTH', { cookies: regionalManager.cookies })
+    assert.equal(result.response.status, 403)
+
+    const zonalTrainer = await login('zonal-trainer-north')
+    result = await apiRequest('/api/dev/protected/scopes/zone/TEST-ZONE-NORTH', { cookies: zonalTrainer.cookies })
+    assert.equal(result.response.status, 200)
+    result = await apiRequest('/api/dev/protected/scopes/zone/TEST-ZONE-SOUTH', { cookies: zonalTrainer.cookies })
+    assert.equal(result.response.status, 403)
+
+    const deniedAudits = await AuditLog.countDocuments({ eventType: 'access_denied', reasonCode: 'scope_outside_grant' })
+    assert.equal(deniedAudits, 3)
+  })
+
+  it('requires CSRF and denies self-approval while allowing only a same-store authorization simulation', async () => {
+    const manager = await login('store-manager-north-a')
+    let result = await apiRequest('/api/dev/protected/review-check', {
+      method: 'POST', cookies: manager.cookies, body: { ownerIdentityKey: 'associate-store-a' }, csrf: false,
+    })
+    assert.equal(result.response.status, 403)
+
+    result = await apiRequest('/api/dev/protected/review-check', {
+      method: 'POST', cookies: manager.cookies, body: { ownerIdentityKey: 'store-manager-north-a' },
+    })
+    assert.equal(result.response.status, 403)
+    result = await apiRequest('/api/dev/protected/review-check', {
+      method: 'POST', cookies: manager.cookies, body: { ownerIdentityKey: 'associate-store-b' },
+    })
+    assert.equal(result.response.status, 403)
+    result = await apiRequest('/api/dev/protected/review-check', {
+      method: 'POST', cookies: manager.cookies, body: { ownerIdentityKey: 'associate-store-a' },
+    })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.reviewPerformed, false)
+    assert.equal(await AuditLog.countDocuments({ eventType: 'self_approval_denied' }), 1)
+  })
+
+  it('expires a session and logout invalidates a live session', async () => {
+    let userSession = await login('floor-manager-self')
+    const rawSessionCookie = decodeURIComponent(getCookie(userSession.cookies, 'vmart_dev_session'))
+    const session = await AuthSession.findOne({ tokenHash: (await import('../src/security/session.js')).hashValue(rawSessionCookie) })
+    assert.ok(session)
+    session.idleExpiresAt = new Date(Date.now() - 1000)
+    await session.save()
+
+    let result = await apiRequest('/api/dev/protected/me', { cookies: userSession.cookies })
+    assert.equal(result.response.status, 401)
+    assert.equal(await AuditLog.countDocuments({ eventType: 'session_expired' }), 1)
+
+    userSession = await login('floor-manager-self')
+    result = await apiRequest('/api/auth/logout', { method: 'POST', cookies: userSession.cookies })
+    assert.equal(result.response.status, 200)
+    result = await apiRequest('/api/dev/protected/me', { cookies: userSession.cookies })
+    assert.equal(result.response.status, 401)
+    assert.equal(await AuditLog.countDocuments({ eventType: 'logout' }), 1)
+  })
+
+  it('invalidates all of an employee’s sessions after an access change', async () => {
+    const userSession = await login('associate-self')
+    assert.equal(await invalidateEmployeeSessions('TEST-ASSOCIATE-001', { reasonCode: 'test_access_change' }), 1)
+    const result = await apiRequest('/api/dev/protected/me', { cookies: userSession.cookies })
+    assert.equal(result.response.status, 401)
+    assert.equal(await AuditLog.countDocuments({ eventType: 'session_invalidated', reasonCode: 'test_access_change' }), 1)
+  })
+
+  it('keeps the existing health endpoint behavior', async () => {
+    const result = await fetch(`${baseUrl}/api/health`)
+    assert.equal(result.status, 200)
+    assert.deepEqual(await result.json(), {
+      api: 'running',
+      mongodb: { connected: true, status: 'connected' },
+      clickhouse: { status: 'not_configured' },
+    })
+  })
+
+  it('protects the read-only conversion checklist catalog with the existing training permission', async () => {
+    await createConversionTemplate('associate')
+
+    const unauthenticated = await apiRequest('/api/conversion/checklists')
+    assert.equal(unauthenticated.response.status, 401)
+
+    const associate = await login('associate-self')
+    const denied = await apiRequest('/api/conversion/checklists', { cookies: associate.cookies })
+    assert.equal(denied.response.status, 403)
+
+    const ldAdmin = await login('ld-admin-org')
+    const allowed = await apiRequest('/api/conversion/checklists', { cookies: ldAdmin.cookies })
+    assert.equal(allowed.response.status, 200)
+    assert.equal(allowed.body.templates.length, 1)
+    assert.equal(allowed.body.templates[0].designation, 'associate')
+    assert.equal(allowed.body.templates[0].sections[0].items[0].wording, 'Synthetic checklist wording.')
+    assert.equal(Object.hasOwn(allowed.body.templates[0], 'createdAt'), false)
+    assert.equal(Object.hasOwn(allowed.body.templates[0], 'employeeKey'), false)
+  })
+
+  it('returns only the authenticated Associate or Floor Manager checklist without score values', async () => {
+    const associateTemplate = await createConversionTemplate('associate')
+    const floorManagerTemplate = await createConversionTemplate('floor_manager', [
+      { itemKey: 'fm-sample-1', originalSerial: null, order: 1, diloSlot: 'Non-Peak hours', wording: 'Synthetic floor manager checklist wording.' },
+    ])
+    await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: associateTemplate._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-FLOOR-MANAGER-001', designation: 'floor_manager', checklistTemplateId: floorManagerTemplate._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+
+    const associate = await login('associate-self')
+    const associateResult = await apiRequest('/api/conversion/checklists/mine', { cookies: associate.cookies })
+    assert.equal(associateResult.response.status, 200)
+    assert.equal(associateResult.body.template.designation, 'associate')
+    assert.deepEqual(associateResult.body.template.ratingOptions, ['Always', 'Sometimes', 'Never'])
+    assert.equal(JSON.stringify(associateResult.body).includes('"marks"'), false)
+    assert.equal(JSON.stringify(associateResult.body).includes('"percentage"'), false)
+    assert.equal(associateResult.body.template.sections[0].items[0].wording, 'Synthetic checklist wording.')
+
+    const floorManager = await login('floor-manager-self')
+    const floorManagerResult = await apiRequest('/api/conversion/checklists/mine', { cookies: floorManager.cookies })
+    assert.equal(floorManagerResult.response.status, 200)
+    assert.equal(floorManagerResult.body.template.designation, 'floor_manager')
+    assert.equal(floorManagerResult.body.template.items[0].originalSerial, null)
+
+    const storeManager = await login('store-manager-north-a')
+    const denied = await apiRequest('/api/conversion/checklists/mine', { cookies: storeManager.cookies })
+    assert.equal(denied.response.status, 403)
+  })
+
+  it('saves only the authenticated employee checklist draft and validates rating options and CSRF', async () => {
+    const template = await createConversionTemplate('associate', [
+      { itemKey: 'sample-1', originalSerial: 1, order: 1, wording: 'Synthetic first item.' },
+      { itemKey: 'sample-2', originalSerial: 2, order: 2, wording: 'Synthetic second item.' },
+    ])
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+      draftResponses: [{
+        itemKey: 'sample-1', rating: null, remarks: 'L1 coaching note.',
+        remarkedByEmployeeKey: 'TEST-FLOOR-MANAGER-001', remarkedAt: new Date(),
+      }],
+    })
+    const associate = await login('associate-self')
+
+    const noCsrf = await apiRequest('/api/conversion/checklists/mine/draft', {
+      cookies: associate.cookies, method: 'PUT', body: { responses: [{ itemKey: 'sample-1', rating: 'Always' }] }, csrf: false,
+    })
+    assert.equal(noCsrf.response.status, 403)
+
+    const saved = await apiRequest('/api/conversion/checklists/mine/draft', {
+      cookies: associate.cookies,
+      method: 'PUT',
+      body: { responses: [{ itemKey: 'sample-1', rating: 'Sometimes' }] },
+    })
+    assert.equal(saved.response.status, 200)
+    assert.equal(saved.body.status, 'in_progress')
+
+    const persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(persisted.employeeKey, 'TEST-ASSOCIATE-001')
+    assert.deepEqual(persisted.draftResponses.map(({ itemKey, rating, remarks, remarkedByEmployeeKey }) => ({ itemKey, rating, remarks, remarkedByEmployeeKey })), [
+      { itemKey: 'sample-1', rating: 'Sometimes', remarks: 'L1 coaching note.', remarkedByEmployeeKey: 'TEST-FLOOR-MANAGER-001' },
+    ])
+
+    const invalidOption = await apiRequest('/api/conversion/checklists/mine/draft', {
+      cookies: associate.cookies, method: 'PUT', body: { responses: [{ itemKey: 'sample-1', rating: '2' }] },
+    })
+    assert.equal(invalidOption.response.status, 400)
+    const employeeRemark = await apiRequest('/api/conversion/checklists/mine/draft', {
+      cookies: associate.cookies, method: 'PUT', body: { responses: [{ itemKey: 'sample-1', rating: 'Always', remarks: 'Employee cannot write approver remarks.' }] },
+    })
+    assert.equal(employeeRemark.response.status, 400)
+    const invalidItem = await apiRequest('/api/conversion/checklists/mine/draft', {
+      cookies: associate.cookies, method: 'PUT', body: { responses: [{ itemKey: 'another-employee-item', rating: 'Always' }] },
+    })
+    assert.equal(invalidItem.response.status, 400)
+  })
+
+  it('requires a reviewer comment on returned OJT submission attempts', async () => {
+    const submission = new ConversionOjtSubmission({
+      assignmentId: new mongoose.Types.ObjectId(),
+      attemptNumber: 1,
+      checklistTemplateId: new mongoose.Types.ObjectId(),
+      responseSnapshot: [{ itemKey: 'item-1', rating: 'Always' }],
+      reviews: [{ decision: 'returned', reviewerEmployeeKey: 'TEST-REVIEWER', comment: '' }],
+    })
+    await assert.rejects(submission.validate(), (error) => {
+      assert.ok(error.errors['reviews.0.comment'])
+      return true
+    })
+  })
+
+  it('submits a complete own checklist on standalone MongoDB without sessions and snapshots the template version', async () => {
+    const template = await createConversionTemplate('associate', [
+      { itemKey: 'submit-1', originalSerial: 1, order: 1, wording: 'First observation.' },
+      { itemKey: 'submit-2', originalSerial: 2, order: 2, wording: 'Second observation.' },
+    ])
+    template.version = 3
+    await template.save()
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+      draftResponses: [{
+        itemKey: 'submit-1', rating: 'Sometimes', remarks: 'L1 coaching note.',
+        remarkedByEmployeeKey: 'TEST-FLOOR-MANAGER-001', remarkedAt: new Date(),
+      }],
+    })
+    const associate = await login('associate-self')
+    const originalStartSession = mongoose.startSession
+    mongoose.startSession = () => { throw new Error('Submission path must not start a MongoDB session.') }
+    let result
+    try {
+      result = await apiRequest('/api/conversion/checklists/mine/submit', {
+        cookies: associate.cookies, method: 'POST',
+        body: { responses: [
+          { itemKey: 'submit-1', rating: 'Always' },
+          { itemKey: 'submit-2', rating: 'Never' },
+        ] },
+      })
+    } finally {
+      mongoose.startSession = originalStartSession
+    }
+    assert.equal(result.response.status, 201)
+    assert.deepEqual({ submitted: result.body.submitted, status: result.body.status, attemptNumber: result.body.attemptNumber }, {
+      submitted: true, status: 'submitted', attemptNumber: 1,
+    })
+    const submission = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(submission.employeeKey, 'TEST-ASSOCIATE-001')
+    assert.equal(submission.submissionHistory[0].templateVersion, 3)
+    assert.equal(submission.submissionHistory[0].status, 'submitted')
+    assert.equal(submission.submissionHistory[0].attemptNumber, 1)
+    assert.deepEqual(submission.submissionHistory[0].responseSnapshot.map(({ itemKey, rating }) => ({ itemKey, rating })), [
+      { itemKey: 'submit-1', rating: 'Always' }, { itemKey: 'submit-2', rating: 'Never' },
+    ])
+    assert.equal(submission.status, 'submitted')
+    assert.deepEqual(submission.draftResponses.map(({ itemKey, rating }) => ({ itemKey, rating })), submission.submissionHistory[0].responseSnapshot.map(({ itemKey, rating }) => ({ itemKey, rating })))
+    assert.equal(submission.draftResponses[0].remarks, 'L1 coaching note.')
+    assert.equal(submission.draftResponses[0].remarkedByEmployeeKey, 'TEST-FLOOR-MANAGER-001')
+    assert.equal(await ConversionOjtSubmission.countDocuments({ assignmentId: assignment._id }), 0)
+  })
+
+  it('rejects incomplete, invalid and unknown checklist observations without mutating assignment state', async () => {
+    const template = await createConversionTemplate('associate', [
+      { itemKey: 'required-1', originalSerial: 1, order: 1, wording: 'Required one.' },
+      { itemKey: 'required-2', originalSerial: 2, order: 2, wording: 'Required two.' },
+    ])
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture', status: 'assigned',
+    })
+    const associate = await login('associate-self')
+    const incomplete = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: { responses: [{ itemKey: 'required-1', rating: 'Always' }] },
+    })
+    assert.equal(incomplete.response.status, 400)
+    assert.deepEqual(incomplete.body.incompleteObservations.map(({ itemKey }) => itemKey), ['required-2'])
+
+    for (const responseEntry of [
+      { itemKey: 'required-1', rating: '2' },
+      { itemKey: 'unknown-item', rating: 'Always' },
+    ]) {
+      const invalid = await apiRequest('/api/conversion/checklists/mine/submit', {
+        cookies: associate.cookies, method: 'POST', body: { responses: [responseEntry] },
+      })
+      assert.equal(invalid.response.status, 400)
+    }
+    assert.equal(await ConversionOjtSubmission.countDocuments({}), 0)
+    assert.equal((await ConversionOjtAssignment.findById(assignment._id)).status, 'assigned')
+  })
+
+  it('enforces CSRF, permission, own-assignment isolation, one-time submission and database failures', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const completeBody = { responses: [{ itemKey: 'sample-1', rating: 'Sometimes' }] }
+    let result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      method: 'POST', body: completeBody,
+    })
+    assert.equal(result.response.status, 401)
+    const associate = await login('associate-self')
+    result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: completeBody, csrf: false,
+    })
+    assert.equal(result.response.status, 403)
+
+    const storeManager = await login('store-manager-north-a')
+    result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: storeManager.cookies, method: 'POST', body: completeBody,
+    })
+    assert.equal(result.response.status, 403)
+
+    result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: { ...completeBody, employeeKey: 'TEST-ASSOCIATE-002' },
+    })
+    assert.equal(result.response.status, 400)
+
+    result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: completeBody,
+    })
+    assert.equal(result.response.status, 201)
+    result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: completeBody,
+    })
+    assert.equal(result.response.status, 409)
+    assert.equal((await ConversionOjtAssignment.findById(assignment._id)).submissionHistory.length, 1)
+
+    const other = await login('associate-store-a')
+    result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: other.cookies, method: 'POST', body: completeBody,
+    })
+    assert.equal(result.response.status, 404)
+
+    await ConversionOjtAssignment.updateOne({ _id: assignment._id }, { $set: { status: 'in_progress' } })
+    const originalFindOneAndUpdate = ConversionOjtAssignment.findOneAndUpdate
+    ConversionOjtAssignment.findOneAndUpdate = () => { throw new Error('injected assignment write failure') }
+    try {
+      result = await apiRequest('/api/conversion/checklists/mine/submit', {
+        cookies: associate.cookies, method: 'POST', body: completeBody,
+      })
+    } finally {
+      ConversionOjtAssignment.findOneAndUpdate = originalFindOneAndUpdate
+    }
+    assert.equal(result.response.status, 503)
+    assert.equal((await ConversionOjtAssignment.findById(assignment._id)).submissionHistory.length, 1)
+    assert.equal((await ConversionOjtAssignment.findById(assignment._id)).status, 'in_progress')
+  })
+
+  it('allows only one of two concurrent submissions to update an assignment', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture', status: 'in_progress',
+    })
+    const associate = await login('associate-self')
+    const request = () => apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies,
+      method: 'POST',
+      body: { responses: [{ itemKey: 'sample-1', rating: 'Always' }] },
+    })
+    const results = await Promise.all([request(), request()])
+    assert.deepEqual(results.map(({ response }) => response.status).sort(), [201, 409])
+    const updated = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(updated.status, 'submitted')
+    assert.equal(updated.submissionHistory.length, 1)
+  })
+
+  it('preserves legacy submission records and advances the embedded attempt number', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture', status: 'returned',
+    })
+    const historical = await ConversionOjtSubmission.create({
+      employeeKey: 'TEST-ASSOCIATE-001', assignmentId: assignment._id, attemptNumber: 4,
+      checklistTemplateId: template._id, templateVersion: template.version,
+      responseSnapshot: [{ itemKey: 'sample-1', rating: 'Sometimes' }], status: 'returned',
+      reviews: [{ decision: 'returned', reviewerEmployeeKey: 'TEST-REVIEWER', comment: 'Please repeat coaching.' }],
+    })
+    const associate = await login('associate-self')
+    const result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST',
+      body: { responses: [{ itemKey: 'sample-1', rating: 'Always' }] },
+    })
+    assert.equal(result.response.status, 201)
+    assert.equal(result.body.attemptNumber, 5)
+    const retained = await ConversionOjtSubmission.findById(historical._id).lean()
+    assert.equal(retained.status, 'returned')
+    assert.equal(retained.reviews[0].comment, 'Please repeat coaching.')
+    const updated = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(updated.submissionHistory[0].attemptNumber, 5)
+    assert.equal(updated.submissionHistory[0].checklistTemplateId.toString(), template._id.toString())
+  })
+
+  it('routes an Associate submission through L1 Floor Manager and then L2 Store Manager/ASM', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const associate = await login('associate-self')
+    const submit = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Always' }] },
+    })
+    assert.equal(submit.response.status, 201)
+    let persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(persisted.currentReviewLevel, 'L1')
+    assert.equal(persisted.currentReviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
+    assert.deepEqual(persisted.submissionHistory[0].reviewChain.map(({ level, reviewerEmployeeKey }) => ({ level, reviewerEmployeeKey })), [
+      { level: 'L1', reviewerEmployeeKey: 'TEST-FLOOR-MANAGER-001' },
+      { level: 'L2', reviewerEmployeeKey: 'TEST-STORE-MANAGER-NORTH-A' },
+    ])
+
+    const floorManager = await login('floor-manager-self')
+    let pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    assert.equal(pending.response.status, 200)
+    assert.equal(pending.body.items.length, 1)
+    assert.equal(pending.body.items[0].reviewLevel, 'L1')
+    let decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: floorManager.cookies, method: 'POST', body: { decision: 'approved' },
+    })
+    assert.equal(decision.response.status, 200)
+    assert.equal(decision.body.nextReviewLevel, 'L2')
+    persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(persisted.status, 'submitted')
+    assert.equal(persisted.currentReviewLevel, 'L2')
+    assert.equal(persisted.currentReviewerEmployeeKey, 'TEST-STORE-MANAGER-NORTH-A')
+    pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    assert.equal(pending.body.items.length, 0)
+
+    const storeManager = await login('store-manager-north-a')
+    pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: storeManager.cookies })
+    assert.equal(pending.response.status, 200)
+    assert.equal(pending.body.items.length, 1)
+    assert.equal(pending.body.items[0].reviewLevel, 'L2')
+    decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: storeManager.cookies, method: 'POST', body: { decision: 'approved' },
+    })
+    assert.equal(decision.response.status, 200)
+    assert.equal(decision.body.status, 'completed')
+    persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(persisted.status, 'completed')
+    assert.equal(persisted.submissionHistory[0].status, 'approved')
+    assert.deepEqual(persisted.submissionHistory[0].reviews.map(({ reviewerEmployeeKey, decision: reviewDecision }) => ({ reviewerEmployeeKey, decision: reviewDecision })), [
+      { reviewerEmployeeKey: 'TEST-FLOOR-MANAGER-001', decision: 'approved' },
+      { reviewerEmployeeKey: 'TEST-STORE-MANAGER-NORTH-A', decision: 'approved' },
+    ])
+  })
+
+  it('routes Floor Manager submissions to Store Manager/ASM for one approval only', async () => {
+    const template = await createConversionTemplate('floor_manager')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-FLOOR-MANAGER-001', designation: 'floor_manager', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const floorManager = await login('floor-manager-self')
+    const submit = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: floorManager.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Sometimes' }] },
+    })
+    assert.equal(submit.response.status, 201)
+    let persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(persisted.currentReviewLevel, 'L1')
+    assert.equal(persisted.currentReviewerEmployeeKey, 'TEST-STORE-MANAGER-NORTH-A')
+    assert.equal(persisted.submissionHistory[0].reviewChain.length, 1)
+
+    const storeManager = await login('store-manager-north-a')
+    const pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: storeManager.cookies })
+    assert.equal(pending.body.items.length, 1)
+    assert.equal(pending.body.items[0].reviewLevel, 'L1')
+    const decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: storeManager.cookies, method: 'POST', body: { decision: 'approved' },
+    })
+    assert.equal(decision.response.status, 200)
+    assert.equal(decision.body.status, 'completed')
+    persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(persisted.submissionHistory[0].reviews.length, 1)
+    assert.equal(persisted.currentReviewerEmployeeKey, null)
+  })
+
+  it('scores only after the final approval, preserves per-item remarks, and exposes Pass/Fail without marks', async () => {
+    const checklistItems = Array.from({ length: 5 }, (_, index) => ({
+      itemKey: `score-${index + 1}`, originalSerial: index + 1, order: index + 1, wording: `Scored observation ${index + 1}`,
+    }))
+    const template = await createConversionTemplate('associate', checklistItems)
+    const associateA = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const associateB = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-STORE-A', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const passResponses = checklistItems.map((item, index) => ({ itemKey: item.itemKey, rating: index < 4 ? 'Always' : 'Never' }))
+    const failResponses = checklistItems.map((item) => ({ itemKey: item.itemKey, rating: 'Never' }))
+    for (const [identity, responses] of [['associate-self', passResponses], ['associate-store-a', failResponses]]) {
+      const associate = await login(identity)
+      const submitted = await apiRequest('/api/conversion/checklists/mine/submit', {
+        cookies: associate.cookies, method: 'POST', body: { responses },
+      })
+      assert.equal(submitted.response.status, 201)
+    }
+
+    const floorManager = await login('floor-manager-self')
+    let pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    assert.equal(pending.response.status, 200)
+    assert.equal(pending.body.items.length, 2)
+    assert.equal(pending.body.items[0].sections[0].items[0].wording, 'Scored observation 1')
+    assert.equal(pending.body.items[0].sections[0].items[0].rating, 'Always')
+    assert.equal(Object.hasOwn(pending.body.items[0], 'assessmentResult'), false)
+
+    for (const assignment of [associateA, associateB]) {
+      const reviewed = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+        cookies: floorManager.cookies, method: 'POST',
+        body: { decision: 'approved', remarks: [{ itemKey: 'score-1', comment: 'Observed and reviewed by L1.' }] },
+      })
+      assert.equal(reviewed.response.status, 200)
+      assert.equal(reviewed.body.status, 'submitted')
+      const interim = await ConversionOjtAssignment.findById(assignment._id).lean()
+      assert.equal(interim.submissionHistory[0].assessmentResult, null)
+      assert.equal(interim.submissionHistory[0].responseSnapshot[0].reviewerRemarks[0].reviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
+    }
+
+    const storeManager = await login('store-manager-north-a')
+    pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: storeManager.cookies })
+    assert.equal(pending.response.status, 200)
+    assert.equal(pending.body.items.length, 2)
+    assert.equal(pending.body.items[0].sections[0].items[0].reviewerRemarks[0].comment, 'Observed and reviewed by L1.')
+    for (const assignment of [associateA, associateB]) {
+      const reviewed = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+        cookies: storeManager.cookies, method: 'POST', body: { decision: 'approved' },
+      })
+      assert.equal(reviewed.response.status, 200)
+      assert.equal(Object.hasOwn(reviewed.body, 'totalMarks'), false)
+      assert.equal(Object.hasOwn(reviewed.body, 'percentage'), false)
+    }
+
+    const passed = await ConversionOjtAssignment.findById(associateA._id).lean()
+    const failed = await ConversionOjtAssignment.findById(associateB._id).lean()
+    assert.deepEqual(passed.submissionHistory[0].assessmentResult, {
+      totalMarks: 8,
+      maxMarks: 10,
+      percentage: 80,
+      outcome: 'Pass',
+      calculatedAt: passed.submissionHistory[0].assessmentResult.calculatedAt,
+    })
+    assert.equal(failed.submissionHistory[0].assessmentResult.outcome, 'Fail')
+
+    const employee = await login('associate-self')
+    const mine = await apiRequest('/api/conversion/checklists/mine', { cookies: employee.cookies })
+    assert.equal(mine.response.status, 200)
+    assert.equal(mine.body.assignment.result, 'Pass')
+    assert.equal(Object.hasOwn(mine.body.assignment, 'totalMarks'), false)
+    assert.match(mine.body.assignment.responses[0].remarks, /Observed and reviewed by L1\./)
+
+    const storeReport = await apiRequest('/api/conversion/checklists/reports/store', { cookies: storeManager.cookies })
+    assert.equal(storeReport.response.status, 200)
+    assert.deepEqual(storeReport.body.items.map((item) => item.outcome).sort(), ['Fail', 'Pass'])
+    assert.equal(Object.hasOwn(storeReport.body.items[0], 'percentage'), false)
+    const observationReport = await apiRequest('/api/conversion/checklists/observations/mine', { cookies: floorManager.cookies })
+    assert.equal(observationReport.response.status, 200)
+    assert.equal(observationReport.body.items.length, 2)
+    assert.ok(observationReport.body.items.every((item) => item.designation === 'associate'))
+    const associateStoreReport = await apiRequest('/api/conversion/checklists/reports/store', { cookies: employee.cookies })
+    assert.equal(associateStoreReport.response.status, 403)
+    const floorManagerOrganisationReport = await apiRequest('/api/conversion/checklists/reports/organisation', { cookies: floorManager.cookies })
+    assert.equal(floorManagerOrganisationReport.response.status, 403)
+    const organisationReport = await apiRequest('/api/conversion/checklists/reports/organisation', {
+      cookies: (await login('ld-admin-org')).cookies,
+    })
+    assert.equal(organisationReport.response.status, 200)
+    assert.equal(organisationReport.body.items.length, 2)
+  })
+
+  it('routes a legacy submitted demo attempt into the pending reviewer queue without changing its old record', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture', status: 'submitted',
+    })
+    const legacy = await ConversionOjtSubmission.create({
+      employeeKey: 'TEST-ASSOCIATE-001', assignmentId: assignment._id, attemptNumber: 1,
+      checklistTemplateId: template._id, templateVersion: template.version,
+      responseSnapshot: [{ itemKey: 'sample-1', rating: 'Always' }], status: 'submitted',
+    })
+    const floorManager = await login('floor-manager-self')
+    const pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    assert.equal(pending.response.status, 200)
+    assert.equal(pending.body.items.length, 1)
+    assert.equal(pending.body.items[0].attemptNumber, 1)
+    const routed = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(routed.currentReviewLevel, 'L1')
+    assert.equal(routed.currentReviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
+    assert.equal(routed.submissionHistory[0].reviewChain[0].reviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
+    const retained = await ConversionOjtSubmission.findById(legacy._id).lean()
+    assert.equal(retained.status, 'submitted')
+    assert.equal(retained.responseSnapshot[0].rating, 'Always')
+  })
+
+  it('preserves MongoDB ObjectIds while routing an embedded attempt created before review-chain fields', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture', status: 'submitted',
+      submissionHistory: [{
+        attemptNumber: 1,
+        checklistTemplateId: template._id,
+        templateVersion: template.version,
+        responseSnapshot: [{ itemKey: 'sample-1', rating: 'Always' }],
+        status: 'submitted',
+        submittedAt: new Date(),
+      }],
+    })
+    const floorManager = await login('floor-manager-self')
+    const pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    assert.equal(pending.response.status, 200)
+    assert.equal(pending.body.items.length, 1)
+    const routed = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(routed.submissionHistory[0].checklistTemplateId.toString(), template._id.toString())
+    assert.equal(routed.submissionHistory[0].reviewChain.length, 2)
+    assert.equal(routed.currentReviewLevel, 'L1')
+  })
+
+  it('returns submissions with a required comment and preserves history on resubmission', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const associate = await login('associate-self')
+    let result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Never' }] },
+    })
+    assert.equal(result.response.status, 201)
+    const floorManager = await login('floor-manager-self')
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: floorManager.cookies, method: 'POST', body: { decision: 'returned' },
+    })
+    assert.equal(result.response.status, 400)
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: floorManager.cookies, method: 'POST', body: { decision: 'returned', comment: 'Please repeat the customer greeting observation.' },
+    })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.status, 'returned')
+    const learnerView = await apiRequest('/api/conversion/checklists/mine', { cookies: associate.cookies })
+    assert.equal(learnerView.body.assignment.status, 'returned')
+    assert.equal(learnerView.body.assignment.reviewHistory[0].comment, 'Please repeat the customer greeting observation.')
+
+    result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Always' }] },
+    })
+    assert.equal(result.response.status, 201)
+    assert.equal(result.body.attemptNumber, 2)
+    const persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(persisted.submissionHistory.length, 2)
+    assert.equal(persisted.submissionHistory[0].reviews[0].comment, 'Please repeat the customer greeting observation.')
+    assert.equal(persisted.currentReviewLevel, 'L1')
+    assert.equal(persisted.currentReviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
+  })
+
+  it('refuses mock startup in a production environment before attempting any connection', () => {
+    const result = spawnSync(process.execPath, ['src/server.js'], {
+      cwd: new URL('..', import.meta.url),
+      env: { ...process.env, NODE_ENV: 'production', MOCK_AUTH_ENABLED: 'true' },
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /only be enabled when NODE_ENV is development/)
+    assert.doesNotMatch(result.stdout + result.stderr, /mongodb:\/\/127\.0\.0\.1/)
+  })
+})

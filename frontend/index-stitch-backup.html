@@ -1,0 +1,1449 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>V-Mart | Digital Conversion OJT — Interactive Demo</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#9E001F',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#C8102E',
+        'on-primary-container': '#FFFFFF',
+        'primary-tint': '#FEF2F2',
+        'on-primary-tint': '#9E001F',
+        'secondary': '#374151',
+        'on-secondary': '#FFFFFF',
+        'secondary-container': '#F3F4F6',
+        'on-secondary-container': '#1F2937',
+        'background': '#F8F9FA',
+        'on-background': '#111827',
+        'surface': '#FFFFFF',
+        'on-surface': '#111827',
+        'surface-container-low': '#F8F9FA',
+        'surface-container': '#F1F3F5',
+        'surface-container-high': '#E5E7EB',
+        'on-surface-variant': '#4B5563',
+        'outline': '#9CA3AF',
+        'outline-variant': '#E5E7EB',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#166534',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#92400E',
+        'error': '#B91C1C',
+        'on-error': '#FFFFFF',
+        'error-container': '#FEE2E2',
+        'on-error-container': '#991B1B',
+        'info': '#0369A1',
+        'on-info': '#FFFFFF',
+        'info-container': '#E0F2FE',
+        'on-info-container': '#075985',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '6px',
+        'md': '8px',
+        'lg': '10px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        '2xl': '32px',
+        '3xl': '48px',
+      },
+      fontFamily: {
+        'display': ['"Red Hat Text"', 'sans-serif'],
+        'headline': ['"Red Hat Text"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['26px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Red+Hat+Mono:wght@500&amp;family=Red+Hat+Text:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-background text-on-surface font-body antialiased">
+
+  <!-- ========================================================= -->
+  <!-- VIEW A: LOGIN & DEMO ROLE SELECTOR                        -->
+  <!-- ========================================================= -->
+  <div id="login-screen" class="min-h-[1024px] flex flex-col justify-between" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <header class="bg-surface border-b border-outline-variant px-xl py-lg">
+      <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-md">
+        <div class="flex items-center gap-md">
+          <div class="w-10 h-10 rounded bg-primary text-on-primary flex items-center justify-center font-headline text-title-lg font-bold">V</div>
+          <div>
+            <h1 class="font-headline text-title-lg text-on-surface">V-Mart | Digital Conversion OJT</h1>
+            <p class="font-body text-body-sm text-on-surface-variant">Unified Interactive Demo — Floor Observation, L1 Approval &amp; 3-Monthly Refresher System</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-sm">
+          <span class="px-sm py-xs rounded bg-surface-container text-on-surface-variant font-mono text-mono-sm">PHASE 1</span>
+          <span class="px-sm py-xs rounded bg-info-container text-on-info-container font-body text-label-sm">LIVE DEMO STATE</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 max-w-6xl w-full mx-auto px-xl py-2xl grid grid-cols-1 lg:grid-cols-12 gap-2xl items-start">
+      <!-- Left: Sign-In Form -->
+      <section class="lg:col-span-5 bg-surface border border-outline-variant rounded-md p-xl">
+        <h2 class="font-headline text-headline-md text-on-surface">Sign In to Conversion OJT</h2>
+        <p class="font-body text-body-md text-on-surface-variant mt-xs mb-xl">
+          Choose a user role below or click any role card to explore its connected workspace. All changes persist live across roles.
+        </p>
+
+        <form id="login-form" class="flex flex-col gap-lg">
+          <div>
+            <label for="login-role" class="block font-body text-label-md text-on-surface mb-xs">Select User Type</label>
+            <select id="login-role" class="w-full rounded border-outline-variant bg-surface text-body-md text-on-surface focus:border-primary focus:ring-primary">
+              <option value="store-manager" selected>Store Manager — L1 Approver (Rajesh Mehta)</option>
+              <option value="associate">Associate (Rahul Sharma)</option>
+              <option value="floor-manager">Floor Manager (Amit Verma)</option>
+              <option value="regional-manager">Regional Manager (Vikram Singh)</option>
+              <option value="ld-admin">L&amp;D / Admin (Pan-India)</option>
+            </select>
+          </div>
+          <div>
+            <label for="login-emp-id" class="block font-body text-label-md text-on-surface mb-xs">Employee ID</label>
+            <input id="login-emp-id" type="text" value="VM-2010" class="w-full rounded border-outline-variant bg-surface text-body-md font-mono focus:border-primary focus:ring-primary" required>
+          </div>
+          <div>
+            <label for="login-pin" class="block font-body text-label-md text-on-surface mb-xs">Store PIN / Password</label>
+            <input id="login-pin" type="password" value="vmart@2026" class="w-full rounded border-outline-variant bg-surface text-body-md focus:border-primary focus:ring-primary" required>
+          </div>
+          <button type="submit" class="w-full min-h-11 px-lg py-sm rounded bg-primary text-on-primary hover:bg-primary-container font-body text-label-lg inline-flex items-center justify-center gap-sm transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">login</span>
+            <span>Enter Selected Portal</span>
+          </button>
+        </form>
+      </section>
+
+      <!-- Right: Role Cards -->
+      <section class="lg:col-span-7 flex flex-col gap-lg">
+        <div>
+          <h2 class="font-headline text-headline-md text-on-surface">Select User Role &amp; Responsibility</h2>
+          <p class="font-body text-body-md text-on-surface-variant mt-xs">
+            Switch seamlessly between roles inside the app at any time to test end-to-end workflows.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-lg">
+          <button type="button" onclick="enterRole(&#39;associate&#39;)" class="text-left bg-surface border border-outline-variant hover:border-primary rounded-md p-lg flex flex-col gap-sm transition-colors duration-state-change">
+            <div class="flex items-center justify-between w-full">
+              <span class="font-headline text-title-md text-on-surface">1. Associate</span>
+              <span class="px-sm py-xs rounded bg-warning-container text-on-warning-container font-body text-label-sm">Rahul Sharma</span>
+            </div>
+            <p class="font-body text-body-sm text-on-surface-variant">View 7-day OJT progress, 6 touchpoint ratings, coaching notes, rework instructions, and history.</p>
+          </button>
+
+          <button type="button" onclick="enterRole(&#39;floor-manager&#39;)" class="text-left bg-surface border border-outline-variant hover:border-primary rounded-md p-lg flex flex-col gap-sm transition-colors duration-state-change">
+            <div class="flex items-center justify-between w-full">
+              <span class="font-headline text-title-md text-on-surface">2. Floor Manager</span>
+              <span class="px-sm py-xs rounded bg-info-container text-on-info-container font-body text-label-sm">Amit Verma</span>
+            </div>
+            <p class="font-body text-body-sm text-on-surface-variant">Complete self-assessment and observe assigned Associates across 7 days × 6 touchpoints.</p>
+          </button>
+
+          <button type="button" onclick="enterRole(&#39;store-manager&#39;)" class="text-left bg-surface border border-primary hover:bg-primary-tint/30 rounded-md p-lg flex flex-col gap-sm md:col-span-2 transition-colors duration-state-change">
+            <div class="flex items-center justify-between w-full">
+              <span class="font-headline text-title-md text-primary">3. Store Manager — L1 Approver</span>
+              <span class="px-sm py-xs rounded bg-primary-tint text-on-primary-tint font-body text-label-sm">Rajesh Mehta • Delhi - Rohini</span>
+            </div>
+            <p class="font-body text-body-sm text-on-surface-variant">Assign Initial/Refresher OJT, allocate observers, review 42-point assessments, Approve &amp; Certify or return for Needs Rework, and manage 3-month refreshers.</p>
+          </button>
+
+          <button type="button" onclick="enterRole(&#39;regional-manager&#39;)" class="text-left bg-surface border border-outline-variant hover:border-primary rounded-md p-lg flex flex-col gap-sm transition-colors duration-state-change">
+            <div class="flex items-center justify-between w-full">
+              <span class="font-headline text-title-md text-on-surface">4. Regional Manager</span>
+              <span class="px-sm py-xs rounded bg-surface-container text-on-surface-variant font-body text-label-sm">Vikram Singh</span>
+            </div>
+            <p class="font-body text-body-sm text-on-surface-variant">Region-restricted dashboard for Delhi stores: completion, weakest touchpoints, overdue refreshers.</p>
+          </button>
+
+          <button type="button" onclick="enterRole(&#39;ld-admin&#39;)" class="text-left bg-surface border border-outline-variant hover:border-primary rounded-md p-lg flex flex-col gap-sm transition-colors duration-state-change">
+            <div class="flex items-center justify-between w-full">
+              <span class="font-headline text-title-md text-on-surface">5. L&amp;D / Admin</span>
+              <span class="px-sm py-xs rounded bg-surface-container text-on-surface-variant font-body text-label-sm">Pan-India</span>
+            </div>
+            <p class="font-body text-body-sm text-on-surface-variant">Pan-India analytics, touchpoint heatmap, checklist master versioning, and Excel/PDF exports.</p>
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="bg-surface border-t border-outline-variant px-xl py-md">
+      <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-sm text-body-sm text-on-surface-variant">
+        <span>V-Mart Retail Ltd. • Digital Conversion OJT (Phase 1)</span>
+        <span>All employee &amp; store records are DEMO DATA</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- VIEW B: UNIFIED APPLICATION SHELL (ALL 5 ROLES)           -->
+  <!-- ========================================================= -->
+  <div id="app-shell" class="hidden min-h-[1024px] flex" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <div id="sidebar-backdrop" class="fixed inset-0 bg-on-surface/40 z-30 hidden lg:hidden"></div>
+
+    <!-- Left Sidebar -->
+    <aside id="app-sidebar" class="fixed lg:static inset-y-0 left-0 z-40 w-64 bg-surface border-r border-outline-variant min-h-[1024px] flex flex-col justify-between -translate-x-full lg:translate-x-0 transition-transform duration-surface-enter" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div>
+        <div class="h-16 px-lg border-b border-outline-variant flex items-center justify-between">
+          <div class="flex items-center gap-sm">
+            <div class="w-8 h-8 rounded bg-primary text-on-primary flex items-center justify-center font-headline text-title-md font-bold">V</div>
+            <div>
+              <p class="font-headline text-label-lg text-on-surface leading-tight">V-Mart OJT</p>
+              <p class="font-body text-label-sm text-on-surface-variant">Conversion Module</p>
+            </div>
+          </div>
+          <button id="close-sidebar" type="button" aria-label="Close navigation" class="lg:hidden p-xs rounded text-on-surface-variant hover:bg-surface-container">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">close</span>
+          </button>
+        </div>
+
+        <!-- Active Role Identity -->
+        <div class="px-lg py-md border-b border-outline-variant bg-surface-container-low">
+          <p id="sb-role-scope" class="font-body text-label-sm text-on-surface-variant">Role</p>
+          <p id="sb-user-name" class="font-headline text-title-md text-on-surface mt-xs">Name</p>
+          <p id="sb-user-meta" class="font-mono text-mono-sm text-on-surface-variant">ID</p>
+        </div>
+
+        <!-- Dynamic Role-Based Nav -->
+        <nav id="sb-nav" class="p-md flex flex-col gap-xs" aria-label="Primary Navigation"></nav>
+      </div>
+
+      <div class="p-md border-t border-outline-variant flex flex-col gap-sm">
+        <span class="px-sm py-xs rounded bg-info-container text-on-info-container font-body text-label-sm text-center">DEMO DATA • PHASE 1</span>
+        <button type="button" onclick="backToLogin()" class="w-full inline-flex items-center justify-center gap-xs px-md py-sm rounded border border-outline-variant text-on-surface-variant hover:text-on-surface hover:bg-surface-container font-body text-label-md">
+          <span class="material-symbols-outlined text-title-md" aria-hidden="true">logout</span>
+          <span>Role Selection Screen</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="flex-1 flex flex-col min-w-0">
+      <!-- Top Bar with Instant Role Switcher -->
+      <header class="h-16 bg-surface border-b border-outline-variant px-lg lg:px-xl flex items-center justify-between gap-md sticky top-0 z-20">
+        <div class="flex items-center gap-md min-w-0">
+          <button id="open-sidebar" type="button" aria-label="Open navigation" class="lg:hidden p-xs rounded text-on-surface hover:bg-surface-container">
+            <span class="material-symbols-outlined text-headline-md" aria-hidden="true">menu</span>
+          </button>
+          <div class="min-w-0">
+            <h1 id="top-page-title" class="font-headline text-title-lg text-on-surface truncate">Dashboard</h1>
+            <p id="top-page-sub" class="font-body text-body-sm text-on-surface-variant hidden sm:block truncate"></p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-md shrink-0">
+          <div class="flex items-center gap-xs">
+            <label for="global-role-switcher" class="hidden xl:inline font-body text-label-sm text-on-surface-variant">Active Role:</label>
+            <select id="global-role-switcher" onchange="enterRole(this.value)" class="rounded border-outline-variant bg-surface text-body-sm font-medium text-on-surface focus:border-primary focus:ring-primary">
+              <option value="associate">Associate (Rahul Sharma)</option>
+              <option value="floor-manager">Floor Manager (Amit Verma)</option>
+              <option value="store-manager">Store Manager (Rajesh Mehta)</option>
+              <option value="regional-manager">Regional Manager (Vikram Singh)</option>
+              <option value="ld-admin">L&amp;D / Admin (Pan-India)</option>
+            </select>
+          </div>
+
+          <button type="button" onclick="openTab(&#39;notifications&#39;)" aria-label="Notifications" class="relative p-sm rounded text-on-surface-variant hover:bg-surface-container">
+            <span class="material-symbols-outlined text-headline-md" aria-hidden="true">notifications</span>
+            <span id="top-notif-badge" class="hidden absolute -top-0.5 -right-0.5 min-w-5 h-5 px-xs rounded-full bg-primary text-on-primary font-mono text-label-sm flex items-center justify-center tabular-nums">0</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Dynamic Main Content -->
+      <main class="flex-1 p-lg lg:p-xl max-w-7xl w-full mx-auto">
+        <div id="global-toast" class="hidden mb-lg p-md rounded bg-success-container text-on-success-container border border-success/20 flex items-center justify-between gap-md">
+          <div class="flex items-center gap-sm">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">check_circle</span>
+            <span id="global-toast-text" class="font-body text-body-md font-medium"></span>
+          </div>
+          <button type="button" onclick="document.getElementById(&#39;global-toast&#39;).classList.add(&#39;hidden&#39;)" class="font-body text-label-sm underline">Dismiss</button>
+        </div>
+
+        <div id="main-content" class="flex flex-col gap-xl"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODALS (ASSIGN OJT, APPROVE CONFIRM, NEEDS REWORK)        -->
+  <!-- ========================================================= -->
+  <dialog id="assign-modal" class="rounded-md bg-surface text-on-surface border border-outline-variant shadow-md p-0 w-full max-w-lg backdrop:bg-on-surface/40">
+    <form id="assign-form">
+      <header class="px-xl py-lg border-b border-outline-variant flex items-center justify-between">
+        <h2 class="font-headline text-title-lg text-on-surface">Assign Conversion OJT</h2>
+        <button type="button" onclick="document.getElementById(&#39;assign-modal&#39;).close()" class="p-xs rounded text-on-surface-variant hover:bg-surface-container">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">close</span>
+        </button>
+      </header>
+      <div class="p-xl flex flex-col gap-md">
+        <div>
+          <label class="block font-body text-label-md text-on-surface mb-xs">Employee (Delhi - Rohini)</label>
+          <select id="assign-emp" class="w-full rounded border-outline-variant bg-surface text-body-md text-on-surface"></select>
+        </div>
+        <div>
+          <label class="block font-body text-label-md text-on-surface mb-xs">Assessment Type</label>
+          <select id="assign-type" class="w-full rounded border-outline-variant bg-surface text-body-md text-on-surface">
+            <option value="Initial OJT">Initial OJT (7-Day Window)</option>
+            <option value="Refresher OJT">Refresher OJT (3-Month Cycle)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block font-body text-label-md text-on-surface mb-xs">Authorised Observer</label>
+          <select id="assign-observer" class="w-full rounded border-outline-variant bg-surface text-body-md text-on-surface">
+            <option value="Amit Verma">Amit Verma (Floor Manager)</option>
+            <option value="Sandeep Kumar">Sandeep Kumar (Floor Manager)</option>
+            <option value="Rajesh Mehta">Rajesh Mehta (Store Manager)</option>
+          </select>
+        </div>
+        <div class="grid grid-cols-2 gap-md">
+          <div>
+            <label class="block font-body text-label-md text-on-surface mb-xs">Start Date</label>
+            <input id="assign-start" type="date" value="2026-12-08" onchange="updateAssignDue()" class="w-full rounded border-outline-variant bg-surface text-body-sm font-mono">
+          </div>
+          <div>
+            <label class="block font-body text-label-md text-on-surface mb-xs">Due Date (+7 Days)</label>
+            <input id="assign-due" type="text" value="15 Dec 2026" readonly class="w-full rounded border-outline-variant bg-surface-container text-body-sm font-mono text-on-surface-variant">
+          </div>
+        </div>
+      </div>
+      <footer class="px-xl py-lg bg-surface-container-low border-t border-outline-variant flex justify-end gap-sm">
+        <button type="button" onclick="document.getElementById(&#39;assign-modal&#39;).close()" class="px-lg py-sm rounded border border-outline-variant bg-surface text-on-surface font-body text-label-md">Cancel</button>
+        <button type="submit" class="px-lg py-sm rounded bg-primary text-on-primary hover:bg-primary-container font-body text-label-md">Confirm Assignment</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="approve-modal" class="rounded-md bg-surface text-on-surface border border-outline-variant shadow-md p-0 w-full max-w-md backdrop:bg-on-surface/40">
+    <header class="px-xl py-lg border-b border-outline-variant">
+      <h2 class="font-headline text-title-lg text-on-surface">Confirm Final Certification</h2>
+    </header>
+    <div class="p-xl flex flex-col gap-sm">
+      <p class="font-body text-body-md text-on-surface-variant">
+        Approving <strong id="app-modal-emp" class="text-on-surface"></strong> will set status to <strong class="text-success">Certified</strong> and lock this assessment as read-only.
+      </p>
+      <div class="p-md rounded bg-surface-container-low border border-outline-variant text-body-sm flex flex-col gap-xs mt-xs">
+        <span><strong>Store Manager:</strong> Rajesh Mehta (VM-2010)</span>
+        <span><strong>Approval Timestamp:</strong> 08 Dec 2026, 02:15 PM</span>
+        <span><strong>Next 3-Month Refresher Due:</strong> 08 Mar 2027</span>
+      </div>
+    </div>
+    <footer class="px-xl py-lg bg-surface-container-low border-t border-outline-variant flex justify-end gap-sm">
+      <button type="button" onclick="document.getElementById(&#39;approve-modal&#39;).close()" class="px-lg py-sm rounded border border-outline-variant bg-surface text-on-surface font-body text-label-md">Cancel</button>
+      <button type="button" onclick="confirmApprove()" class="px-lg py-sm rounded bg-primary text-on-primary hover:bg-primary-container font-body text-label-md">Approve &amp; Certify</button>
+    </footer>
+  </dialog>
+
+  <dialog id="rework-modal" class="rounded-md bg-surface text-on-surface border border-outline-variant shadow-md p-0 w-full max-w-lg backdrop:bg-on-surface/40">
+    <form id="rework-form">
+      <header class="px-xl py-lg border-b border-outline-variant">
+        <h2 class="font-headline text-title-lg text-error">Return Assessment for Rework</h2>
+      </header>
+      <div class="p-xl flex flex-col gap-md">
+        <div>
+          <label class="block font-body text-label-md text-on-surface mb-xs">Flag Touchpoints Requiring Rework</label>
+          <div class="grid grid-cols-2 gap-xs text-body-sm" id="rework-tp-checks">
+            <label class="flex items-center gap-xs"><input type="checkbox" value="1. Arrival"> 1. Arrival</label>
+            <label class="flex items-center gap-xs"><input type="checkbox" value="2. Need Discovery"> 2. Need Discovery</label>
+            <label class="flex items-center gap-xs"><input type="checkbox" value="3. Suggesting Options"> 3. Suggesting Options</label>
+            <label class="flex items-center gap-xs"><input type="checkbox" value="4. Trial Room" checked> 4. Trial Room</label>
+            <label class="flex items-center gap-xs"><input type="checkbox" value="5. Cash Counter"> 5. Cash Counter</label>
+            <label class="flex items-center gap-xs"><input type="checkbox" value="6. Exit or Exchange"> 6. Exit or Exchange</label>
+          </div>
+        </div>
+        <div>
+          <label for="rework-feedback-input" class="block font-body text-label-md text-on-surface mb-xs">Mandatory Feedback *</label>
+          <textarea id="rework-feedback-input" rows="3" required placeholder="Explain required improvement and re-observation..." class="w-full rounded border-outline-variant bg-surface text-body-sm focus:border-primary focus:ring-primary"></textarea>
+        </div>
+        <div>
+          <label class="block font-body text-label-md text-on-surface mb-xs">Rework Extension Deadline (+3 Days)</label>
+          <input type="text" value="11 Dec 2026" readonly class="w-full rounded border-outline-variant bg-surface-container text-body-sm font-mono">
+        </div>
+      </div>
+      <footer class="px-xl py-lg bg-surface-container-low border-t border-outline-variant flex justify-end gap-sm">
+        <button type="button" onclick="document.getElementById(&#39;rework-modal&#39;).close()" class="px-lg py-sm rounded border border-outline-variant bg-surface text-on-surface font-body text-label-md">Cancel</button>
+        <button type="submit" class="px-lg py-sm rounded bg-error text-on-error font-body text-label-md">Return for Rework</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <script>
+    // =========================================================
+    // SHARED LIVE DEMO STATE (CONNECTED ACROSS ALL 5 ROLES)
+    // =========================================================
+    const DB = {
+      currentRole: 'store-manager',
+      currentTab: 'dashboard',
+      checklistVersion: '1.0',
+      activeEngineEmpId: 'VM-1042',
+      activeEngineDay: 3,
+      reviewingEmpId: null,
+      smFilterDesig: 'ALL',
+      smFilterStatus: 'ALL',
+      smSearch: '',
+
+      touchpoints: [
+        { id: 1, name: '1. Arrival', criteria: 'Customer greeted within standard time; warm welcome; entrance clean; displays in order; offers help.' },
+        { id: 2, name: '2. Need Discovery on Shop Floor', criteria: 'Asks open-ended questions; understands occasion, size, budget & preference; listens before pitching.' },
+        { id: 3, name: '3. Suggesting Options', criteria: 'Shows 2–3 options across price points; complete-the-look; add-ons; explains offers; checks fit.' },
+        { id: 4, name: '4. Trial Room', criteria: 'Guides to trial room; handles item count & tags; asks fit feedback; fetches alternate size; keeps clean.' },
+        { id: 5, name: '5. Cash Counter', criteria: 'Handles queues efficiently; suggests impulse add-ons; offers loyalty/app enrolment; checks bill & packs.' },
+        { id: 6, name: '6. Exit or Exchange', criteria: 'Thanks customer; invites return; handles exchanges & returns per policy; captures feedback.' }
+      ],
+
+      employees: [
+        {
+          id: 'VM-1042', name: 'Rahul Sharma', desig: 'Associate', dept: 'Menswear', store: 'Delhi - Rohini', region: 'Delhi',
+          assessmentId: 'OJT-2026-042', type: 'Initial OJT', observer: 'Amit Verma', status: 'Needs Rework',
+          startDate: '04 Dec 2026', dueDate: '11 Dec 2026', lastCert: '—', nextRefresher: '—', checklistVer: '1.0',
+          reworkNote: 'Day 3 Trial Room: Verify item-count token handoff and 3-minute fit check before resubmission.',
+          days: [
+            { day: 1, ratings: ['Yes','Yes','Yes','Yes','Yes','Yes'], remarks: ['','','','','',''], coaching: ['','','','','',''] },
+            { day: 2, ratings: ['Yes','Yes','Partly','Yes','Yes','Yes'], remarks: ['','','Show 3rd price point','','',''], coaching: ['','','','','',''] },
+            { day: 3, ratings: ['Yes','Yes','Partly','No','Yes','Yes'], remarks: ['','','','Item count tag missed','',''], coaching: ['','','','Hand over token at trial entry','',''] },
+            { day: 4, ratings: ['Yes','Yes','Yes','Yes','Partly','Yes'], remarks: ['','','','','',''], coaching: ['','','','','',''] },
+            { day: 5, ratings: ['Yes','Yes','Partly',null,null,null], remarks: ['','','','','',''], coaching: ['','','','','',''] },
+            { day: 6, ratings: [null,null,null,null,null,null], remarks: ['','','','','',''], coaching: ['','','','','',''] },
+            { day: 7, ratings: [null,null,null,null,null,null], remarks: ['','','','','',''], coaching: ['','','','','',''] }
+          ],
+          history: [
+            { id: 'OJT-2026-042', type: 'Initial OJT', observer: 'Amit Verma', status: 'Needs Rework', approvedDate: '—', feedback: 'Day 3 Trial Room rework flagged.' }
+          ]
+        },
+        {
+          id: 'VM-1088', name: 'Priya Verma', desig: 'Associate', dept: 'Womenswear', store: 'Delhi - Rohini', region: 'Delhi',
+          assessmentId: 'OJT-2026-048', type: 'Initial OJT', observer: 'Amit Verma', status: 'Pending Approval',
+          startDate: '01 Dec 2026', dueDate: '08 Dec 2026', lastCert: '—', nextRefresher: '—', checklistVer: '1.0',
+          reworkNote: '',
+          days: Array.from({ length: 7 }, (_, i) => ({
+            day: i + 1,
+            ratings: ['Yes','Yes','Yes','Yes', i === 1 ? 'Partly' : 'Yes','Yes'],
+            remarks: Array(6).fill('Observed consistently on shop floor.'),
+            coaching: Array(6).fill('')
+          })),
+          history: [
+            { id: 'OJT-2026-048', type: 'Initial OJT', observer: 'Amit Verma', status: 'Pending Approval', approvedDate: '—', feedback: 'Awaiting Store Manager L1 review.' }
+          ]
+        },
+        {
+          id: 'VM-1105', name: 'Aman Kumar', desig: 'Associate', dept: 'Kids & Footwear', store: 'Delhi - Rohini', region: 'Delhi',
+          assessmentId: 'OJT-2026-R1-011', type: 'Refresher 1', observer: 'Amit Verma', status: 'In Progress',
+          startDate: '06 Dec 2026', dueDate: '13 Dec 2026', lastCert: '06 Sep 2026', nextRefresher: '06 Dec 2026', checklistVer: '1.0',
+          reworkNote: '',
+          days: Array.from({ length: 7 }, (_, i) => ({
+            day: i + 1,
+            ratings: i < 2 ? ['Yes','Yes','Yes','Yes','Yes','Yes'] : [null,null,null,null,null,null],
+            remarks: Array(6).fill(''), coaching: Array(6).fill('')
+          })),
+          history: [
+            { id: 'OJT-2026-009', type: 'Initial OJT', observer: 'Sandeep Kumar', status: 'Certified', approvedDate: '06 Sep 2026', feedback: 'Strong floor greeting.' }
+          ]
+        },
+        {
+          id: 'VM-1120', name: 'Neha Singh', desig: 'Associate', dept: 'Ethnic Wear', store: 'Delhi - Rohini', region: 'Delhi',
+          assessmentId: 'OJT-2026-004', type: 'Initial OJT', observer: 'Sandeep Kumar', status: 'Certified',
+          startDate: '27 Aug 2026', dueDate: '03 Sep 2026', lastCert: '03 Sep 2026', nextRefresher: '03 Dec 2026', checklistVer: '1.0',
+          refresherState: 'Overdue', reworkNote: '',
+          days: Array.from({ length: 7 }, (_, i) => ({ day: i + 1, ratings: ['Yes','Yes','Yes','Yes','Yes','Yes'], remarks: Array(6).fill(''), coaching: Array(6).fill('') })),
+          history: [
+            { id: 'OJT-2026-004', type: 'Initial OJT', observer: 'Sandeep Kumar', status: 'Certified', approvedDate: '03 Sep 2026', feedback: 'Certified. Refresher overdue since 03 Dec 2026.' }
+          ]
+        },
+        {
+          id: 'VM-1144', name: 'Riya Gupta', desig: 'Associate', dept: 'Cash Counter', store: 'Delhi - Rohini', region: 'Delhi',
+          assessmentId: 'OJT-2026-015', type: 'Initial OJT', observer: 'Amit Verma', status: 'Certified',
+          startDate: '13 Sep 2026', dueDate: '20 Sep 2026', lastCert: '20 Sep 2026', nextRefresher: '20 Dec 2026', checklistVer: '1.0',
+          refresherState: 'Upcoming', reworkNote: '',
+          days: Array.from({ length: 7 }, (_, i) => ({ day: i + 1, ratings: ['Yes','Yes','Yes','Yes','Yes','Yes'], remarks: Array(6).fill(''), coaching: Array(6).fill('') })),
+          history: [
+            { id: 'OJT-2026-015', type: 'Initial OJT', observer: 'Amit Verma', status: 'Certified', approvedDate: '20 Sep 2026', feedback: 'Excellent loyalty enrolment.' }
+          ]
+        },
+        {
+          id: 'VM-1504', name: 'Amit Verma', desig: 'Floor Manager', dept: 'Menswear Floor', store: 'Delhi - Rohini', region: 'Delhi',
+          assessmentId: 'OJT-2026-FM-012', type: 'Refresher 1', observer: 'Self-Assessment', status: 'In Progress',
+          startDate: '03 Dec 2026', dueDate: '10 Dec 2026', lastCert: '12 Sep 2026', nextRefresher: '12 Dec 2026', checklistVer: '1.0',
+          refresherState: 'Due', reworkNote: '',
+          days: Array.from({ length: 7 }, (_, i) => ({
+            day: i + 1,
+            ratings: i < 5 ? ['Yes','Yes','Yes','Partly','Yes','Yes'] : [null,null,null,null,null,null],
+            remarks: Array(6).fill(''), coaching: Array(6).fill('')
+          })),
+          history: [
+            { id: 'OJT-2026-FM-001', type: 'Initial OJT', observer: 'Self-Assessment', status: 'Certified', approvedDate: '12 Sep 2026', feedback: 'Approved by Rajesh Mehta.' }
+          ]
+        },
+        {
+          id: 'VM-1522', name: 'Karan Singh', desig: 'Floor Manager', dept: 'Womenswear Floor', store: 'Delhi - Rohini', region: 'Delhi',
+          assessmentId: 'OJT-2026-FM-019', type: 'Initial OJT', observer: 'Self-Assessment', status: 'Pending Approval',
+          startDate: '01 Dec 2026', dueDate: '08 Dec 2026', lastCert: '—', nextRefresher: '—', checklistVer: '1.0',
+          reworkNote: '',
+          days: Array.from({ length: 7 }, (_, i) => ({ day: i + 1, ratings: ['Yes','Yes','Yes','Yes','Yes','Yes'], remarks: Array(6).fill('Self-checked daily floor walk.'), coaching: Array(6).fill('') })),
+          history: [
+            { id: 'OJT-2026-FM-019', type: 'Initial OJT', observer: 'Self-Assessment', status: 'Pending Approval', approvedDate: '—', feedback: 'Submitted for L1 Approval.' }
+          ]
+        }
+      ],
+
+      notifications: [
+        { id: 1, roles: ['associate', 'floor-manager'], title: 'Rework Flagged: Rahul Sharma (Day 3 Trial Room)', body: 'Rajesh Mehta (Store Manager) requested re-observation of Trial Room item-count token handoff.', time: '2 hours ago', unread: true },
+        { id: 2, roles: ['store-manager'], title: '2 Assessments Waiting for L1 Approval', body: 'Priya Verma (VM-1088) and Karan Singh (VM-1522) submitted 7-day OJT assessments.', time: '3 hours ago', unread: true },
+        { id: 3, roles: ['store-manager', 'regional-manager'], title: 'Refresher Overdue: Neha Singh (VM-1120)', body: '3-monthly refresher due 03 Dec 2026 is overdue. Assign Refresher OJT immediately.', time: 'Yesterday', unread: true },
+        { id: 4, roles: ['floor-manager'], title: 'Refresher 1 Due in 4 Days (Amit Verma)', body: 'Complete Days 6–7 of your self-assessment before 12 Dec 2026.', time: 'Yesterday', unread: true },
+        { id: 5, roles: ['ld-admin'], title: 'Touchpoint 4 (Trial Room) Alert', body: 'Pan-India average for Trial Room is 71%, below the 75% benchmark.', time: '06 Dec 2026', unread: true }
+      ]
+    };
+
+    const ROLE_META = {
+      'associate': {
+        name: 'Rahul Sharma', id: 'VM-1042', label: 'Associate', scope: 'Associate • Delhi - Rohini',
+        tabs: [
+          { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+          { id: 'my-ojt', label: 'My Conversion OJT', icon: 'fact_check' },
+          { id: 'history', label: 'Assessment History', icon: 'history' },
+          { id: 'notifications', label: 'Notifications', icon: 'notifications' }
+        ]
+      },
+      'floor-manager': {
+        name: 'Amit Verma', id: 'VM-1504', label: 'Floor Manager', scope: 'Floor Manager • Delhi - Rohini',
+        tabs: [
+          { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+          { id: 'self-ojt', label: 'My Self-Assessment', icon: 'edit_note' },
+          { id: 'observe', label: 'Associate Observation', icon: 'supervisor_account' },
+          { id: 'notifications', label: 'Notifications', icon: 'notifications' }
+        ]
+      },
+      'store-manager': {
+        name: 'Rajesh Mehta', id: 'VM-2010', label: 'Store Manager', scope: 'L1 Approver • Delhi - Rohini',
+        tabs: [
+          { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+          { id: 'employees', label: 'Employees & Assign', icon: 'groups' },
+          { id: 'approvals', label: 'Pending Approvals', icon: 'fact_check' },
+          { id: 'refreshers', label: 'Refresher Schedule', icon: 'event_repeat' },
+          { id: 'notifications', label: 'Notifications', icon: 'notifications' }
+        ]
+      },
+      'regional-manager': {
+        name: 'Vikram Singh', id: 'VM-3002', label: 'Regional Manager', scope: 'North Zone • Delhi Region',
+        tabs: [
+          { id: 'dashboard', label: 'Region Dashboard', icon: 'analytics' },
+          { id: 'stores', label: 'Store-wise Report', icon: 'store' },
+          { id: 'notifications', label: 'Notifications', icon: 'notifications' }
+        ]
+      },
+      'ld-admin': {
+        name: 'Corporate L&D', id: 'VM-9001', label: 'L&D / Admin', scope: 'Pan-India • Head Office',
+        tabs: [
+          { id: 'dashboard', label: 'Pan-India Dashboard', icon: 'public' },
+          { id: 'checklist', label: 'Checklist Master', icon: 'checklist' },
+          { id: 'reports', label: 'Reports & Exports', icon: 'download' },
+          { id: 'notifications', label: 'Notifications', icon: 'notifications' }
+        ]
+      }
+    };
+
+    // =========================================================
+    // NAVIGATION & SHELL RENDERING
+    // =========================================================
+    document.getElementById('login-role').addEventListener('change', (e) => {
+      document.getElementById('login-emp-id').value = ROLE_META[e.target.value].id;
+    });
+
+    document.getElementById('login-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      enterRole(document.getElementById('login-role').value);
+    });
+
+    function enterRole(role) {
+      DB.currentRole = role;
+      DB.currentTab = 'dashboard';
+      DB.reviewingEmpId = null;
+      document.getElementById('login-screen').classList.add('hidden');
+      document.getElementById('app-shell').classList.remove('hidden');
+      document.getElementById('global-role-switcher').value = role;
+      renderShell();
+      renderContent();
+    }
+
+    function backToLogin() {
+      document.getElementById('app-shell').classList.add('hidden');
+      document.getElementById('login-screen').classList.remove('hidden');
+    }
+
+    function openTab(tabId) {
+      DB.currentTab = tabId;
+      DB.reviewingEmpId = null;
+      renderShell();
+      renderContent();
+      closeMobileSidebar();
+    }
+
+    function showToast(msg) {
+      document.getElementById('global-toast-text').textContent = msg;
+      document.getElementById('global-toast').classList.remove('hidden');
+    }
+
+    function statusBadge(st) {
+      if (st === 'Certified') return '<span class="px-sm py-xs rounded bg-success-container text-on-success-container font-body text-label-sm">Certified</span>';
+      if (st === 'Pending Approval') return '<span class="px-sm py-xs rounded bg-warning-container text-on-warning-container font-body text-label-sm">Pending Approval</span>';
+      if (st === 'Needs Rework') return '<span class="px-sm py-xs rounded bg-error-container text-on-error-container font-body text-label-sm">Needs Rework</span>';
+      return '<span class="px-sm py-xs rounded bg-info-container text-on-info-container font-body text-label-sm">In Progress</span>';
+    }
+
+    function countProgress(emp) {
+      let rated = 0, completeDays = 0;
+      emp.days.forEach(d => {
+        const c = d.ratings.filter(Boolean).length;
+        rated += c;
+        if (c === 6) completeDays++;
+      });
+      return { rated, completeDays };
+    }
+
+    function renderShell() {
+      const meta = ROLE_META[DB.currentRole];
+      document.getElementById('sb-role-scope').textContent = meta.scope;
+      document.getElementById('sb-user-name').textContent = meta.name;
+      document.getElementById('sb-user-meta').textContent = `${meta.id} • ${meta.label}`;
+
+      const unread = DB.notifications.filter(n => n.unread && n.roles.includes(DB.currentRole)).length;
+      const topBadge = document.getElementById('top-notif-badge');
+      topBadge.textContent = unread;
+      topBadge.classList.toggle('hidden', unread === 0);
+
+      const pendingCount = DB.employees.filter(e => e.status === 'Pending Approval').length;
+
+      document.getElementById('sb-nav').innerHTML = meta.tabs.map(t => {
+        const active = t.id === DB.currentTab;
+        let badge = '';
+        if (t.id === 'notifications' && unread > 0) badge = `<span class="px-sm py-xs rounded-full bg-primary text-on-primary font-mono text-label-sm tabular-nums">${unread}</span>`;
+        if (t.id === 'approvals' && pendingCount > 0) badge = `<span class="px-sm py-xs rounded-full bg-primary text-on-primary font-mono text-label-sm tabular-nums">${pendingCount}</span>`;
+        return `
+          <button type="button" onclick="openTab('${t.id}')" class="w-full flex items-center justify-between px-md py-sm rounded font-body text-label-lg text-left transition-colors duration-state-change ${active ? 'bg-primary-tint text-primary' : 'text-on-surface-variant hover:bg-surface-container'}">
+            <span class="flex items-center gap-md">
+              <span class="material-symbols-outlined text-title-lg" aria-hidden="true">${t.icon}</span>
+              <span>${t.label}</span>
+            </span>
+            ${badge}
+          </button>
+        `;
+      }).join('');
+
+      const activeTabObj = meta.tabs.find(t => t.id === DB.currentTab);
+      document.getElementById('top-page-title').textContent = activeTabObj ? activeTabObj.label : meta.label;
+      document.getElementById('top-page-sub').textContent = `${meta.scope} • Checklist v${DB.checklistVersion}`;
+    }
+
+    function renderContent() {
+      const root = document.getElementById('main-content');
+      if (DB.currentTab === 'notifications') {
+        root.innerHTML = renderNotificationsView();
+        return;
+      }
+      if (DB.currentRole === 'associate') root.innerHTML = renderAssociate();
+      else if (DB.currentRole === 'floor-manager') root.innerHTML = renderFloorManager();
+      else if (DB.currentRole === 'store-manager') root.innerHTML = renderStoreManager();
+      else if (DB.currentRole === 'regional-manager') root.innerHTML = renderRegionalManager();
+      else if (DB.currentRole === 'ld-admin') root.innerHTML = renderLdAdmin();
+    }
+
+    // =========================================================
+    // ROLE 1: ASSOCIATE
+    // =========================================================
+    function renderAssociate() {
+      const me = DB.employees.find(e => e.id === 'VM-1042');
+      const prog = countProgress(me);
+
+      if (DB.currentTab === 'dashboard') {
+        return `
+          <div class="bg-surface border border-outline-variant rounded-md p-xl flex flex-wrap items-center justify-between gap-lg">
+            <div>
+              <div class="flex items-center gap-sm mb-xs">${statusBadge(me.status)} <span class="font-mono text-mono-sm text-on-surface-variant">${me.assessmentId} • ${me.type}</span></div>
+              <h2 class="font-headline text-headline-lg text-on-surface">Welcome, ${me.name}</h2>
+              <p class="font-body text-body-md text-on-surface-variant mt-xs">ID: <span class="font-mono">${me.id}</span> • Designation: ${me.desig} • Store: ${me.store}</p>
+            </div>
+            <button type="button" onclick="openTab('my-ojt')" class="px-lg py-sm rounded bg-primary text-on-primary hover:bg-primary-container font-body text-label-lg">View My 7-Day OJT</button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-lg">
+            <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Completed Days</span><p class="font-headline text-headline-lg tabular-nums mt-xs">${prog.completeDays} / 7 Days</p></article>
+            <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Touchpoints Rated</span><p class="font-headline text-headline-lg tabular-nums mt-xs">${prog.rated} / 42</p></article>
+            <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Assessment Window</span><p class="font-mono text-title-md tabular-nums mt-xs">${me.startDate} – ${me.dueDate}</p></article>
+            <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Certification</span><p class="font-headline text-title-lg mt-xs">${me.status === 'Certified' ? 'Certified' : 'Pending Approval'}</p></article>
+          </div>
+
+          ${me.reworkNote ? `
+            <div class="p-lg rounded bg-error-container border border-error/20 text-on-error-container">
+              <h3 class="font-headline text-title-md flex items-center gap-xs"><span class="material-symbols-outlined text-title-lg">assignment_return</span> Rework Instructions from Store Manager</h3>
+              <p class="font-body text-body-md mt-xs">${me.reworkNote}</p>
+            </div>
+          ` : ''}
+        `;
+      }
+
+      if (DB.currentTab === 'my-ojt') {
+        const dObj = me.days[DB.activeEngineDay - 1];
+        return `
+          <div class="bg-surface border border-outline-variant rounded-md p-xl flex flex-wrap items-center justify-between gap-md">
+            <div>
+              <h2 class="font-headline text-headline-md text-on-surface">My Conversion OJT (Read-Only View)</h2>
+              <p class="font-body text-body-sm text-on-surface-variant">Observer: ${me.observer} • Checklist v${me.checklistVer} • Associates cannot edit or self-approve ratings.</p>
+            </div>
+            ${statusBadge(me.status)}
+          </div>
+          <div class="flex flex-wrap gap-sm">
+            ${me.days.map(d => `<button type="button" onclick="DB.activeEngineDay=${d.day}; renderContent()" class="px-md py-sm rounded border font-body text-label-md tabular-nums ${d.day === DB.activeEngineDay ? 'bg-primary text-on-primary border-primary' : 'bg-surface border-outline-variant'}">Day ${d.day} (${d.ratings.filter(Boolean).length}/6)</button>`).join('')}
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-lg">
+            ${DB.touchpoints.map((tp, idx) => {
+              const r = dObj.ratings[idx];
+              return `
+                <article class="bg-surface border border-outline-variant rounded-md p-lg flex flex-col gap-sm">
+                  <div class="flex items-start justify-between gap-sm">
+                    <h3 class="font-headline text-title-md text-on-surface">${tp.name}</h3>
+                    <span class="px-sm py-xs rounded font-body text-label-sm ${r === 'Yes' ? 'bg-success-container text-on-success-container' : r === 'Partly' ? 'bg-warning-container text-on-warning-container' : r === 'No' ? 'bg-error-container text-on-error-container' : 'bg-surface-container text-on-surface-variant'}">${r || 'Pending'}</span>
+                  </div>
+                  <p class="font-body text-body-sm text-on-surface-variant">${tp.criteria}</p>
+                  ${dObj.remarks[idx] ? `<p class="font-body text-body-sm text-on-surface pt-xs border-t border-outline-variant"><strong>Remark:</strong> ${dObj.remarks[idx]}</p>` : ''}
+                </article>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
+
+      if (DB.currentTab === 'history') {
+        return `
+          <div class="bg-surface border border-outline-variant rounded-md p-xl">
+            <h2 class="font-headline text-headline-md text-on-surface mb-lg">My Assessment History</h2>
+            <div class="border border-outline-variant rounded-md overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead class="bg-surface-container-low border-b border-outline-variant">
+                  <tr>
+                    <th class="px-lg py-md text-label-md text-on-surface-variant">Assessment ID</th>
+                    <th class="px-lg py-md text-label-md text-on-surface-variant">Type</th>
+                    <th class="px-lg py-md text-label-md text-on-surface-variant">Observer</th>
+                    <th class="px-lg py-md text-label-md text-on-surface-variant">Status</th>
+                    <th class="px-lg py-md text-label-md text-on-surface-variant">Feedback</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-outline-variant">
+                  ${me.history.map(h => `
+                    <tr>
+                      <td class="px-lg py-md font-mono text-mono-sm">${h.id}</td>
+                      <td class="px-lg py-md text-body-md">${h.type}</td>
+                      <td class="px-lg py-md text-body-sm text-on-surface-variant">${h.observer}</td>
+                      <td class="px-lg py-md">${statusBadge(h.status)}</td>
+                      <td class="px-lg py-md text-body-sm text-on-surface-variant">${h.feedback}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+      return '';
+    }
+
+    // =========================================================
+    // ROLE 2: FLOOR MANAGER (SELF + ASSOCIATE OBSERVATION)
+    // =========================================================
+    function renderFloorManager() {
+      const selfEmp = DB.employees.find(e => e.id === 'VM-1504');
+      const associates = DB.employees.filter(e => e.desig === 'Associate' && e.status !== 'Certified');
+
+      if (DB.currentTab === 'dashboard') {
+        const selfProg = countProgress(selfEmp);
+        return `
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-lg">
+            <article onclick="openTab('self-ojt')" class="bg-surface border border-outline-variant hover:border-primary cursor-pointer rounded-md p-lg">
+              <span class="text-label-md text-on-surface-variant">My Self-Assessment</span>
+              <p class="font-headline text-headline-lg tabular-nums mt-xs">${selfProg.completeDays} / 7 Days</p>
+              <span class="text-body-sm text-primary">Open Self-Assessment</span>
+            </article>
+            <article onclick="openTab('observe')" class="bg-surface border border-outline-variant hover:border-primary cursor-pointer rounded-md p-lg">
+              <span class="text-label-md text-on-surface-variant">Assigned Associates</span>
+              <p class="font-headline text-headline-lg tabular-nums mt-xs">${associates.length}</p>
+              <span class="text-body-sm text-on-surface-variant">Ready for observation</span>
+            </article>
+            <article class="bg-surface border border-outline-variant rounded-md p-lg">
+              <span class="text-label-md text-on-surface-variant">Rework Queue</span>
+              <p class="font-headline text-headline-lg text-error tabular-nums mt-xs">${associates.filter(a => a.status === 'Needs Rework').length}</p>
+              <span class="text-body-sm text-on-surface-variant">Requires re-observation</span>
+            </article>
+            <article class="bg-surface border border-outline-variant rounded-md p-lg">
+              <span class="text-label-md text-on-surface-variant">My Refresher Due</span>
+              <p class="font-mono text-title-md tabular-nums mt-xs">${selfEmp.nextRefresher}</p>
+              <span class="text-body-sm text-warning">Refresher 1 active</span>
+            </article>
+          </div>
+
+          <div class="bg-surface border border-outline-variant rounded-md p-xl">
+            <h2 class="font-headline text-title-lg text-on-surface mb-lg">Associates Assigned for Floor Observation</h2>
+            <div class="divide-y divide-outline-variant">
+              ${associates.map(a => {
+                const p = countProgress(a);
+                return `
+                  <div class="py-md flex flex-wrap items-center justify-between gap-md">
+                    <div>
+                      <div class="flex items-center gap-sm">
+                        <span class="font-body text-title-md text-on-surface">${a.name}</span>
+                        <span class="font-mono text-mono-sm text-on-surface-variant">${a.id}</span>
+                        ${statusBadge(a.status)}
+                      </div>
+                      <p class="font-body text-body-sm text-on-surface-variant mt-xs">${a.type} • ${p.rated}/42 touchpoints (${p.completeDays}/7 days)</p>
+                    </div>
+                    <button type="button" onclick="DB.activeEngineEmpId='${a.id}'; DB.activeEngineDay=1; openTab('observe')" class="px-md py-sm rounded bg-primary text-on-primary hover:bg-primary-container font-body text-label-md">Open Observation</button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      if (DB.currentTab === 'self-ojt') {
+        return renderAssessmentEngine(selfEmp, true);
+      }
+
+      if (DB.currentTab === 'observe') {
+        const target = DB.employees.find(e => e.id === DB.activeEngineEmpId) || associates[0];
+        return `
+          <div class="bg-surface border border-outline-variant rounded-md p-lg flex flex-wrap items-center justify-between gap-md">
+            <div class="flex items-center gap-md">
+              <label for="fm-obs-select" class="font-body text-label-md text-on-surface">Select Associate:</label>
+              <select id="fm-obs-select" onchange="DB.activeEngineEmpId=this.value; DB.activeEngineDay=1; renderContent()" class="rounded border-outline-variant bg-surface text-body-sm">
+                ${DB.employees.filter(e => e.desig === 'Associate').map(a => `<option value="${a.id}" ${a.id === target.id ? 'selected' : ''}>${a.name} (${a.id}) — ${a.status}</option>`).join('')}
+              </select>
+            </div>
+            <span class="font-body text-body-sm text-on-surface-variant">Floor Managers cannot approve final assessments.</span>
+          </div>
+          ${renderAssessmentEngine(target, false)}
+        `;
+      }
+      return '';
+    }
+
+    // Reusable 6-Touchpoint Assessment Engine
+    function renderAssessmentEngine(emp, isSelf) {
+      const prog = countProgress(emp);
+      const curDay = emp.days[DB.activeEngineDay - 1];
+      const readOnly = emp.status === 'Certified';
+
+      return `
+        <div class="bg-surface border border-outline-variant rounded-md p-xl flex flex-wrap items-center justify-between gap-md">
+          <div>
+            <h2 class="font-headline text-headline-md text-on-surface">${isSelf ? 'My Self-Assessment' : 'Associate Observation'}: ${emp.name} (${emp.id})</h2>
+            <p class="font-body text-body-sm text-on-surface-variant mt-xs">${emp.type} • Checklist v${emp.checklistVer} • Overall: <strong class="font-mono text-on-surface">${prog.rated}/42</strong> (${prog.completeDays}/7 complete days)</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-sm">
+            ${statusBadge(emp.status)}
+            ${!readOnly ? `
+              <button type="button" onclick="showToast('Draft saved for ${emp.name} (Day ${DB.activeEngineDay}).')" class="px-md py-sm rounded border border-outline-variant bg-surface text-on-surface hover:bg-surface-container font-body text-label-md">Save Draft</button>
+              <button type="button" onclick="submitEngine('${emp.id}')" class="px-md py-sm rounded bg-primary text-on-primary hover:bg-primary-container font-body text-label-md">Submit to Store Manager</button>
+            ` : ''}
+          </div>
+        </div>
+
+        ${emp.reworkNote ? `<div class="p-md rounded bg-error-container text-on-error-container text-body-sm"><strong>Rework Feedback:</strong> ${emp.reworkNote}</div>` : ''}
+
+        <div class="flex flex-wrap gap-sm">
+          ${emp.days.map(d => {
+            const c = d.ratings.filter(Boolean).length;
+            const active = d.day === DB.activeEngineDay;
+            return `<button type="button" onclick="DB.activeEngineDay=${d.day}; renderContent()" class="px-md py-sm rounded border font-body text-label-md tabular-nums ${active ? 'bg-primary text-on-primary border-primary' : 'bg-surface border-outline-variant hover:border-primary'}">Day ${d.day}: ${c}/6</button>`;
+          }).join('')}
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-lg">
+          ${DB.touchpoints.map((tp, idx) => {
+            const r = curDay.ratings[idx];
+            return `
+              <article class="bg-surface border border-outline-variant rounded-md p-lg flex flex-col gap-md">
+                <div class="flex items-start justify-between gap-sm">
+                  <h3 class="font-headline text-title-md text-on-surface">${tp.name}</h3>
+                  <span class="font-mono text-mono-sm text-on-surface-variant">Day ${DB.activeEngineDay}</span>
+                </div>
+                <p class="font-body text-body-sm text-on-surface-variant">${tp.criteria}</p>
+                <div class="grid grid-cols-3 gap-sm">
+                  ${['Yes', 'Partly', 'No'].map(opt => {
+                    const sel = r === opt;
+                    let cls = 'bg-surface border-outline-variant text-on-surface hover:bg-surface-container';
+                    if (sel && opt === 'Yes') cls = 'bg-success-container border-success text-on-success-container font-semibold';
+                    if (sel && opt === 'Partly') cls = 'bg-warning-container border-warning text-on-warning-container font-semibold';
+                    if (sel && opt === 'No') cls = 'bg-error-container border-error text-on-error-container font-semibold';
+                    return `<button type="button" ${readOnly ? 'disabled' : ''} onclick="setEngineRating('${emp.id}', ${idx}, '${opt}')" class="min-h-10 rounded border font-body text-label-md ${cls}">${opt}</button>`;
+                  }).join('')}
+                </div>
+                <input type="text" ${readOnly ? 'disabled' : ''} value="${curDay.remarks[idx]}" onchange="setEngineRemark('${emp.id}', ${idx}, this.value)" placeholder="Remarks..." class="w-full rounded border-outline-variant bg-surface text-body-sm" />
+                <input type="text" ${readOnly ? 'disabled' : ''} value="${curDay.coaching[idx]}" onchange="setEngineCoaching('${emp.id}', ${idx}, this.value)" placeholder="Coaching action..." class="w-full rounded border-outline-variant bg-surface text-body-sm" />
+              </article>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function setEngineRating(empId, tpIdx, val) {
+      const emp = DB.employees.find(e => e.id === empId);
+      emp.days[DB.activeEngineDay - 1].ratings[tpIdx] = val;
+      renderContent();
+    }
+    function setEngineRemark(empId, tpIdx, val) {
+      const emp = DB.employees.find(e => e.id === empId);
+      emp.days[DB.activeEngineDay - 1].remarks[tpIdx] = val;
+    }
+    function setEngineCoaching(empId, tpIdx, val) {
+      const emp = DB.employees.find(e => e.id === empId);
+      emp.days[DB.activeEngineDay - 1].coaching[tpIdx] = val;
+    }
+    function submitEngine(empId) {
+      const emp = DB.employees.find(e => e.id === empId);
+      const prog = countProgress(emp);
+      if (prog.completeDays < 5) {
+        showToast(`Cannot submit yet: ${prog.completeDays}/7 days complete. At least 5 complete days (6/6 touchpoints) are required.`);
+        return;
+      }
+      emp.status = 'Pending Approval';
+      emp.reworkNote = '';
+      DB.notifications.unshift({
+        id: Date.now(), roles: ['store-manager'],
+        title: `Submitted for L1 Approval: ${emp.name} (${emp.id})`,
+        body: `${emp.type} submitted with ${prog.rated}/42 touchpoints rated.`,
+        time: 'Just now', unread: true
+      });
+      renderShell();
+      renderContent();
+      showToast(`Submitted ${emp.name} (${emp.id}) to Store Manager Rajesh Mehta for L1 Approval.`);
+    }
+
+    // =========================================================
+    // ROLE 3: STORE MANAGER (L1 APPROVER)
+    // =========================================================
+    function renderStoreManager() {
+      const assocCount = DB.employees.filter(e => e.desig === 'Associate').length;
+      const fmCount = DB.employees.filter(e => e.desig === 'Floor Manager').length;
+      const activeCount = DB.employees.filter(e => e.status === 'In Progress').length;
+      const pendingList = DB.employees.filter(e => e.status === 'Pending Approval');
+      const reworkCount = DB.employees.filter(e => e.status === 'Needs Rework').length;
+      const certCount = DB.employees.filter(e => e.status === 'Certified').length;
+
+      if (DB.currentTab === 'dashboard') {
+        return `
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-lg">
+            <article onclick="DB.smFilterDesig='Associate'; DB.smFilterStatus='ALL'; openTab('employees')" class="bg-surface border border-outline-variant hover:border-primary cursor-pointer rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Eligible Associates</span><p class="font-headline text-headline-lg tabular-nums mt-xs">${assocCount}</p></article>
+            <article onclick="DB.smFilterDesig='Floor Manager'; DB.smFilterStatus='ALL'; openTab('employees')" class="bg-surface border border-outline-variant hover:border-primary cursor-pointer rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Eligible Floor Mgrs</span><p class="font-headline text-headline-lg tabular-nums mt-xs">${fmCount}</p></article>
+            <article onclick="DB.smFilterDesig='ALL'; DB.smFilterStatus='In Progress'; openTab('employees')" class="bg-surface border border-outline-variant hover:border-primary cursor-pointer rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Active OJT</span><p class="font-headline text-headline-lg tabular-nums mt-xs">${activeCount}</p></article>
+            <article onclick="openTab('approvals')" class="bg-surface border border-primary hover:bg-primary-tint/30 cursor-pointer rounded-md p-lg"><span class="text-label-md text-primary">Pending Approvals</span><p class="font-headline text-headline-lg text-primary tabular-nums mt-xs">${pendingList.length}</p></article>
+            <article onclick="DB.smFilterDesig='ALL'; DB.smFilterStatus='Needs Rework'; openTab('employees')" class="bg-surface border border-outline-variant hover:border-error cursor-pointer rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Needs Rework</span><p class="font-headline text-headline-lg text-error tabular-nums mt-xs">${reworkCount}</p></article>
+            <article onclick="DB.smFilterDesig='ALL'; DB.smFilterStatus='Certified'; openTab('employees')" class="bg-surface border border-outline-variant hover:border-success cursor-pointer rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Certified Employees</span><p class="font-headline text-headline-lg text-success tabular-nums mt-xs">${certCount}</p></article>
+            <article onclick="openTab('refreshers')" class="bg-surface border border-outline-variant hover:border-warning cursor-pointer rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Refresher Due</span><p class="font-headline text-headline-lg text-warning tabular-nums mt-xs">2</p></article>
+            <article onclick="openTab('refreshers')" class="bg-surface border border-outline-variant hover:border-error cursor-pointer rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Refresher Overdue</span><p class="font-headline text-headline-lg text-error tabular-nums mt-xs">1</p></article>
+          </div>
+
+          <div class="bg-surface border border-outline-variant rounded-md p-xl flex flex-wrap items-center justify-between gap-md">
+            <div>
+              <h2 class="font-headline text-title-lg text-on-surface">Store Manager Quick Actions (Delhi - Rohini)</h2>
+              <p class="font-body text-body-sm text-on-surface-variant">Assign new Conversion OJT or review submitted 42-point assessments.</p>
+            </div>
+            <div class="flex flex-wrap gap-sm">
+              <button type="button" onclick="openAssignModal()" class="px-lg py-sm rounded bg-primary text-on-primary hover:bg-primary-container font-body text-label-md">Assign Conversion OJT</button>
+              <button type="button" onclick="openTab('approvals')" class="px-lg py-sm rounded border border-outline-variant text-on-surface hover:border-primary font-body text-label-md">Review Pending (${pendingList.length})</button>
+            </div>
+          </div>
+        `;
+      }
+
+      if (DB.currentTab === 'employees') {
+        const filtered = DB.employees.filter(e =>
+          (e.name.toLowerCase().includes(DB.smSearch.toLowerCase()) || e.id.toLowerCase().includes(DB.smSearch.toLowerCase())) &&
+          (DB.smFilterDesig === 'ALL' || e.desig === DB.smFilterDesig) &&
+          (DB.smFilterStatus === 'ALL' || e.status === DB.smFilterStatus)
+        );
+        return `
+          <div class="bg-surface border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
+            <div class="flex flex-wrap items-center justify-between gap-md">
+              <h2 class="font-headline text-headline-md text-on-surface">Store Employee Roster</h2>
+              <button type="button" onclick="openAssignModal()" class="px-md py-sm rounded bg-primary text-on-primary font-body text-label-md">Assign Conversion OJT</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-md">
+              <input type="search" value="${DB.smSearch}" oninput="DB.smSearch=this.value; renderContent()" placeholder="Search name or ID..." class="rounded border-outline-variant text-body-sm" />
+              <select onchange="DB.smFilterDesig=this.value; renderContent()" class="rounded border-outline-variant text-body-sm">
+                <option value="ALL" ${DB.smFilterDesig==='ALL'?'selected':''}>All Designations</option>
+                <option value="Associate" ${DB.smFilterDesig==='Associate'?'selected':''}>Associate</option>
+                <option value="Floor Manager" ${DB.smFilterDesig==='Floor Manager'?'selected':''}>Floor Manager</option>
+              </select>
+              <select onchange="DB.smFilterStatus=this.value; renderContent()" class="rounded border-outline-variant text-body-sm">
+                <option value="ALL" ${DB.smFilterStatus==='ALL'?'selected':''}>All Statuses</option>
+                <option value="In Progress" ${DB.smFilterStatus==='In Progress'?'selected':''}>In Progress</option>
+                <option value="Pending Approval" ${DB.smFilterStatus==='Pending Approval'?'selected':''}>Pending Approval</option>
+                <option value="Needs Rework" ${DB.smFilterStatus==='Needs Rework'?'selected':''}>Needs Rework</option>
+                <option value="Certified" ${DB.smFilterStatus==='Certified'?'selected':''}>Certified</option>
+              </select>
+            </div>
+            <div class="border border-outline-variant rounded-md overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead class="bg-surface-container-low border-b border-outline-variant">
+                  <tr>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">ID</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">Employee</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">Designation</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">Type</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">Observer</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">Status</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-outline-variant">
+                  ${filtered.map(e => `
+                    <tr>
+                      <td class="px-md py-md font-mono text-mono-sm">${e.id}</td>
+                      <td class="px-md py-md font-medium">${e.name}</td>
+                      <td class="px-md py-md text-body-sm text-on-surface-variant">${e.desig}</td>
+                      <td class="px-md py-md text-body-sm">${e.type}</td>
+                      <td class="px-md py-md text-body-sm text-on-surface-variant">${e.observer}</td>
+                      <td class="px-md py-md">${statusBadge(e.status)}</td>
+                      <td class="px-md py-md text-right">
+                        ${e.status === 'Pending Approval'
+                          ? `<button type="button" onclick="DB.reviewingEmpId='${e.id}'; DB.currentTab='approvals'; renderShell(); renderContent()" class="text-primary font-body text-label-md hover:underline">Review</button>`
+                          : `<button type="button" onclick="openAssignModal('${e.id}', 'Initial OJT')" class="text-on-surface font-body text-label-sm hover:text-primary hover:underline">Assign</button>`}
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+
+      if (DB.currentTab === 'approvals') {
+        if (DB.reviewingEmpId) {
+          const emp = DB.employees.find(e => e.id === DB.reviewingEmpId);
+          const prog = countProgress(emp);
+          return `
+            <div class="bg-surface border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
+              <div class="flex flex-wrap items-start justify-between gap-md pb-md border-b border-outline-variant">
+                <div>
+                  <button type="button" onclick="DB.reviewingEmpId=null; renderContent()" class="text-primary font-body text-label-md hover:underline mb-xs">← Back to Pending Approvals</button>
+                  <h2 class="font-headline text-headline-md text-on-surface">${emp.name} (${emp.id})</h2>
+                  <p class="font-body text-body-sm text-on-surface-variant">${emp.desig} • ${emp.type} • Observer: ${emp.observer} • ${prog.rated}/42 Touchpoints</p>
+                </div>
+                ${statusBadge(emp.status)}
+              </div>
+
+              <div class="border border-outline-variant rounded-md overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                  <thead class="bg-surface-container-low border-b border-outline-variant">
+                    <tr>
+                      <th class="px-md py-sm text-label-sm">Touchpoint</th>
+                      ${[1,2,3,4,5,6,7].map(d => `<th class="px-md py-sm font-mono text-label-sm">D${d}</th>`).join('')}
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-outline-variant">
+                    ${DB.touchpoints.map((tp, idx) => `
+                      <tr>
+                        <td class="px-md py-sm text-body-sm font-medium">${tp.name}</td>
+                        ${emp.days.map(d => {
+                          const v = d.ratings[idx] || '—';
+                          const cls = v === 'Yes' ? 'text-success' : v === 'Partly' ? 'text-warning' : v === 'No' ? 'text-error' : 'text-on-surface-variant';
+                          return `<td class="px-md py-sm font-mono text-mono-sm ${cls}">${v}</td>`;
+                        }).join('')}
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="flex flex-wrap justify-end gap-md pt-md border-t border-outline-variant">
+                <button type="button" onclick="document.getElementById('rework-modal').showModal()" class="px-lg py-sm rounded bg-error-container text-on-error-container border border-error font-body text-label-lg">NEEDS REWORK</button>
+                <button type="button" onclick="openApproveModal('${emp.id}')" class="px-lg py-sm rounded bg-primary text-on-primary hover:bg-primary-container font-body text-label-lg">APPROVE &amp; CERTIFY</button>
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="bg-surface border border-outline-variant rounded-md p-xl flex flex-col gap-md">
+            <h2 class="font-headline text-headline-md text-on-surface">Pending L1 Approvals (${pendingList.length})</h2>
+            ${pendingList.map(e => `
+              <div class="p-lg rounded border border-outline-variant flex flex-wrap items-center justify-between gap-md">
+                <div>
+                  <h3 class="font-headline text-title-md text-on-surface">${e.name} (${e.id})</h3>
+                  <p class="font-body text-body-sm text-on-surface-variant">${e.desig} • ${e.type} • Observer: ${e.observer}</p>
+                </div>
+                <button type="button" onclick="DB.reviewingEmpId='${e.id}'; renderContent()" class="px-lg py-sm rounded bg-primary text-on-primary font-body text-label-md">Review 42-Point Assessment</button>
+              </div>
+            `).join('') || '<p class="text-body-md text-on-surface-variant">No assessments pending L1 approval.</p>'}
+          </div>
+        `;
+      }
+
+      if (DB.currentTab === 'refreshers') {
+        const refList = DB.employees.filter(e => e.lastCert !== '—');
+        return `
+          <div class="bg-surface border border-outline-variant rounded-md p-xl">
+            <h2 class="font-headline text-headline-md text-on-surface mb-lg">3-Monthly Refresher Schedule</h2>
+            <div class="border border-outline-variant rounded-md overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead class="bg-surface-container-low border-b border-outline-variant">
+                  <tr>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">Employee</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">Last Certified</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">Next Due Date</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant">Status</th>
+                    <th class="px-md py-sm text-label-md text-on-surface-variant text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-outline-variant">
+                  ${refList.map(e => `
+                    <tr>
+                      <td class="px-md py-md font-medium">${e.name} (${e.id})</td>
+                      <td class="px-md py-md font-mono text-mono-sm">${e.lastCert}</td>
+                      <td class="px-md py-md font-mono text-mono-sm">${e.nextRefresher}</td>
+                      <td class="px-md py-md"><span class="px-sm py-xs rounded font-body text-label-sm ${e.refresherState === 'Overdue' ? 'bg-error-container text-on-error-container' : 'bg-warning-container text-on-warning-container'}">${e.refresherState || 'Scheduled'}</span></td>
+                      <td class="px-md py-md text-right"><button type="button" onclick="openAssignModal('${e.id}', 'Refresher OJT')" class="px-md py-xs rounded bg-primary text-on-primary font-body text-label-sm">Assign Refresher</button></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+      return '';
+    }
+
+    // =========================================================
+    // ROLE 4: REGIONAL MANAGER (DELHI REGION ONLY)
+    // =========================================================
+    function renderRegionalManager() {
+      const delhiEmps = DB.employees.filter(e => e.region === 'Delhi');
+      const certCount = delhiEmps.filter(e => e.status === 'Certified').length;
+      const pendCount = delhiEmps.filter(e => e.status === 'Pending Approval').length;
+
+      return `
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-lg">
+          <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Region Stores</span><p class="font-headline text-headline-lg tabular-nums mt-xs">2</p><span class="text-body-sm text-on-surface-variant">Delhi - Rohini &amp; Dwarka</span></article>
+          <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Eligible Staff</span><p class="font-headline text-headline-lg tabular-nums mt-xs">${delhiEmps.length + 33}</p><span class="text-body-sm text-on-surface-variant">Restricted to Delhi Region</span></article>
+          <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Pending SM Approvals</span><p class="font-headline text-headline-lg text-warning tabular-nums mt-xs">${pendCount + 2}</p></article>
+          <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Certified (Rohini)</span><p class="font-headline text-headline-lg text-success tabular-nums mt-xs">${certCount}</p></article>
+        </div>
+
+        <div class="bg-surface border border-outline-variant rounded-md p-xl">
+          <h2 class="font-headline text-title-lg text-on-surface mb-lg">Delhi Region — Store-wise Comparison</h2>
+          <div class="border border-outline-variant rounded-md overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead class="bg-surface-container-low border-b border-outline-variant">
+                <tr>
+                  <th class="px-lg py-md text-label-md text-on-surface-variant">Store</th>
+                  <th class="px-lg py-md text-label-md text-on-surface-variant">Pending Approvals</th>
+                  <th class="px-lg py-md text-label-md text-on-surface-variant">Certified</th>
+                  <th class="px-lg py-md text-label-md text-on-surface-variant">Overdue Refreshers</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-outline-variant font-mono text-mono-sm">
+                <tr><td class="px-lg py-md font-body text-body-md font-medium">Delhi - Rohini</td><td class="px-lg py-md text-warning">${pendCount}</td><td class="px-lg py-md text-success">${certCount}</td><td class="px-lg py-md text-error">1</td></tr>
+                <tr><td class="px-lg py-md font-body text-body-md font-medium">Delhi - Dwarka</td><td class="px-lg py-md text-warning">2</td><td class="px-lg py-md text-success">16</td><td class="px-lg py-md text-error">2</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================
+    // ROLE 5: L&D / ADMIN (PAN-INDIA)
+    // =========================================================
+    function renderLdAdmin() {
+      if (DB.currentTab === 'checklist') {
+        return `
+          <div class="bg-surface border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
+            <div class="flex flex-wrap items-center justify-between gap-md">
+              <div>
+                <h2 class="font-headline text-headline-md text-on-surface">Checklist Master &amp; Version Control</h2>
+                <p class="font-body text-body-sm text-on-surface-variant">Active Version: v${DB.checklistVersion}. New versions apply only to new assignments.</p>
+              </div>
+              <button type="button" onclick="publishChecklistVersion()" class="px-md py-sm rounded bg-primary text-on-primary font-body text-label-md">Publish New Version</button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-lg">
+              ${DB.touchpoints.map((tp, idx) => `
+                <div class="p-lg rounded border border-outline-variant bg-surface-container-low flex flex-col gap-sm">
+                  <h3 class="font-headline text-title-md text-on-surface">${tp.name}</h3>
+                  <textarea rows="2" onchange="DB.touchpoints[${idx}].criteria=this.value" class="w-full rounded border-outline-variant bg-surface text-body-sm">${tp.criteria}</textarea>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      if (DB.currentTab === 'reports') {
+        return `
+          <div class="bg-surface border border-outline-variant rounded-md p-xl">
+            <h2 class="font-headline text-headline-md text-on-surface mb-lg">Pan-India Reports &amp; Exports</h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-lg">
+              <div class="p-lg rounded border border-outline-variant flex flex-col gap-md">
+                <h3 class="font-headline text-title-md">Employee-wise Assessment Report</h3>
+                <div class="flex gap-sm">
+                  <button type="button" onclick="showToast('Exported Employee-wise Report (.xlsx)')" class="px-md py-sm rounded border border-outline-variant text-label-sm">Download Excel</button>
+                  <button type="button" onclick="showToast('Exported Employee-wise Report (.pdf)')" class="px-md py-sm rounded bg-primary text-on-primary text-label-sm">Download PDF</button>
+                </div>
+              </div>
+              <div class="p-lg rounded border border-outline-variant flex flex-col gap-md">
+                <h3 class="font-headline text-title-md">3-Monthly Refresher Compliance Report</h3>
+                <div class="flex gap-sm">
+                  <button type="button" onclick="showToast('Exported Refresher Compliance (.xlsx)')" class="px-md py-sm rounded border border-outline-variant text-label-sm">Download Excel</button>
+                  <button type="button" onclick="showToast('Exported Refresher Compliance (.pdf)')" class="px-md py-sm rounded bg-primary text-on-primary text-label-sm">Download PDF</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-lg">
+          <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Pan-India Stores</span><p class="font-headline text-headline-lg tabular-nums mt-xs">5</p><span class="text-body-sm text-on-surface-variant">Delhi, Haryana, UP</span></article>
+          <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Eligible Employees</span><p class="font-headline text-headline-lg tabular-nums mt-xs">112</p></article>
+          <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Completion Rate</span><p class="font-headline text-headline-lg tabular-nums mt-xs">84.8%</p></article>
+          <article class="bg-surface border border-outline-variant rounded-md p-lg"><span class="text-label-md text-on-surface-variant">Active Checklist</span><p class="font-mono text-headline-lg tabular-nums mt-xs">v${DB.checklistVersion}</p></article>
+        </div>
+
+        <div class="bg-surface border border-outline-variant rounded-md p-xl">
+          <h2 class="font-headline text-title-lg text-on-surface mb-lg">Six-Touchpoint Store Heatmap (% "Yes")</h2>
+          <div class="border border-outline-variant rounded-md overflow-x-auto">
+            <table class="w-full text-left border-collapse font-mono text-mono-sm">
+              <thead class="bg-surface-container-low border-b border-outline-variant font-body">
+                <tr>
+                  <th class="px-md py-sm text-label-sm">Store</th>
+                  <th class="px-md py-sm text-label-sm">1. Arrival</th>
+                  <th class="px-md py-sm text-label-sm">2. Discovery</th>
+                  <th class="px-md py-sm text-label-sm">3. Options</th>
+                  <th class="px-md py-sm text-label-sm">4. Trial Room</th>
+                  <th class="px-md py-sm text-label-sm">5. Cash</th>
+                  <th class="px-md py-sm text-label-sm">6. Exit</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-outline-variant">
+                <tr><td class="px-md py-md font-body font-medium">Delhi - Rohini</td><td class="px-md py-md text-success">92%</td><td class="px-md py-md text-success">86%</td><td class="px-md py-md text-success">83%</td><td class="px-md py-md text-error">67%</td><td class="px-md py-md text-warning">75%</td><td class="px-md py-md text-success">89%</td></tr>
+                <tr><td class="px-md py-md font-body font-medium">Delhi - Dwarka</td><td class="px-md py-md text-success">88%</td><td class="px-md py-md text-warning">79%</td><td class="px-md py-md text-warning">78%</td><td class="px-md py-md text-error">69%</td><td class="px-md py-md text-warning">73%</td><td class="px-md py-md text-success">85%</td></tr>
+                <tr><td class="px-md py-md font-body font-medium">Gurugram - Sec 14</td><td class="px-md py-md text-success">94%</td><td class="px-md py-md text-success">89%</td><td class="px-md py-md text-success">85%</td><td class="px-md py-md text-warning">76%</td><td class="px-md py-md text-success">82%</td><td class="px-md py-md text-success">91%</td></tr>
+                <tr><td class="px-md py-md font-body font-medium">Noida - Sec 18</td><td class="px-md py-md text-success">90%</td><td class="px-md py-md text-success">84%</td><td class="px-md py-md text-warning">77%</td><td class="px-md py-md text-error">70%</td><td class="px-md py-md text-warning">74%</td><td class="px-md py-md text-success">88%</td></tr>
+                <tr><td class="px-md py-md font-body font-medium">Lucknow - Hazratganj</td><td class="px-md py-md text-success">87%</td><td class="px-md py-md text-warning">76%</td><td class="px-md py-md text-warning">75%</td><td class="px-md py-md text-warning">73%</td><td class="px-md py-md text-error">69%</td><td class="px-md py-md text-success">84%</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function publishChecklistVersion() {
+      DB.checklistVersion = (parseFloat(DB.checklistVersion) + 0.1).toFixed(1);
+      renderShell();
+      renderContent();
+      showToast(`Published Checklist v${DB.checklistVersion}. New assignments will use v${DB.checklistVersion}; existing retain v1.0.`);
+    }
+
+    // =========================================================
+    // NOTIFICATIONS
+    // =========================================================
+    function renderNotificationsView() {
+      const list = DB.notifications.filter(n => n.roles.includes(DB.currentRole));
+      return `
+        <div class="bg-surface border border-outline-variant rounded-md p-xl">
+          <div class="flex items-center justify-between mb-lg">
+            <h2 class="font-headline text-headline-md text-on-surface">Notifications</h2>
+            <button type="button" onclick="markAllRead()" class="px-md py-sm rounded border border-outline-variant text-label-md hover:bg-surface-container">Mark All as Read</button>
+          </div>
+          <div class="divide-y divide-outline-variant">
+            ${list.map(n => `
+              <div class="py-md flex items-start justify-between gap-md ${n.unread ? 'bg-primary-tint/40 px-md -mx-md rounded' : ''}">
+                <div>
+                  <h3 class="font-body text-title-md text-on-surface">${n.title}</h3>
+                  <p class="font-body text-body-sm text-on-surface-variant mt-xs">${n.body}</p>
+                  <span class="font-mono text-mono-sm text-on-surface-variant mt-xs block">${n.time}</span>
+                </div>
+                ${n.unread ? `<button type="button" onclick="markOneRead(${n.id})" class="px-sm py-xs rounded border border-outline-variant text-label-sm">Mark Read</button>` : '<span class="text-label-sm text-on-surface-variant">Read</span>'}
+              </div>
+            `).join('') || '<p class="text-body-md text-on-surface-variant">No notifications for this role.</p>'}
+          </div>
+        </div>
+      `;
+    }
+
+    function markOneRead(id) {
+      DB.notifications = DB.notifications.map(n => n.id === id ? { ...n, unread: false } : n);
+      renderShell();
+      renderContent();
+    }
+
+    function markAllRead() {
+      DB.notifications = DB.notifications.map(n => n.roles.includes(DB.currentRole) ? { ...n, unread: false } : n);
+      renderShell();
+      renderContent();
+    }
+
+    // =========================================================
+    // MODALS: ASSIGN, APPROVE, REWORK
+    // =========================================================
+    function openAssignModal(empId, type) {
+      const sel = document.getElementById('assign-emp');
+      sel.innerHTML = DB.employees.map(e => `<option value="${e.id}" ${e.id === empId ? 'selected' : ''}>${e.name} (${e.id} • ${e.desig})</option>`).join('');
+      if (type) document.getElementById('assign-type').value = type;
+      document.getElementById('assign-modal').showModal();
+    }
+
+    function updateAssignDue() {
+      const s = document.getElementById('assign-start').value;
+      if (!s) return;
+      const d = new Date(s);
+      d.setDate(d.getDate() + 7);
+      document.getElementById('assign-due').value = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    }
+
+    document.getElementById('assign-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const empId = document.getElementById('assign-emp').value;
+      const type = document.getElementById('assign-type').value;
+      const obs = document.getElementById('assign-observer').value;
+      const due = document.getElementById('assign-due').value;
+      const emp = DB.employees.find(x => x.id === empId);
+      if (emp) {
+        emp.type = type;
+        emp.observer = obs;
+        emp.status = 'In Progress';
+        emp.dueDate = due;
+        emp.checklistVer = DB.checklistVersion;
+        emp.assessmentId = `OJT-2026-${Math.floor(100 + Math.random() * 899)}`;
+        emp.days = Array.from({ length: 7 }, (_, i) => ({ day: i + 1, ratings: [null,null,null,null,null,null], remarks: Array(6).fill(''), coaching: Array(6).fill('') }));
+        DB.notifications.unshift({
+          id: Date.now(), roles: ['associate', 'floor-manager'],
+          title: `New ${type} Assigned: ${emp.name}`,
+          body: `Assigned by Rajesh Mehta (Observer: ${obs}, Due: ${due}).`,
+          time: 'Just now', unread: true
+        });
+      }
+      document.getElementById('assign-modal').close();
+      renderShell();
+      renderContent();
+      showToast(`${type} assigned to ${emp.name} (${emp.id}).`);
+    });
+
+    function openApproveModal(empId) {
+      DB.reviewingEmpId = empId;
+      const emp = DB.employees.find(e => e.id === empId);
+      document.getElementById('app-modal-emp').textContent = `${emp.name} (${emp.id})`;
+      document.getElementById('approve-modal').showModal();
+    }
+
+    function confirmApprove() {
+      const emp = DB.employees.find(e => e.id === DB.reviewingEmpId);
+      if (emp) {
+        emp.status = 'Certified';
+        emp.lastCert = '08 Dec 2026';
+        emp.nextRefresher = '08 Mar 2027';
+        emp.refresherState = 'Scheduled';
+        emp.history.unshift({ id: emp.assessmentId, type: emp.type, observer: emp.observer, status: 'Certified', approvedDate: '08 Dec 2026', feedback: 'Approved by Rajesh Mehta.' });
+        DB.notifications.unshift({
+          id: Date.now(), roles: ['associate', 'floor-manager'],
+          title: `Assessment Approved: ${emp.name}`,
+          body: `Certified by Rajesh Mehta. Next 3-month refresher due 08 Mar 2027.`,
+          time: 'Just now', unread: true
+        });
+      }
+      document.getElementById('approve-modal').close();
+      DB.reviewingEmpId = null;
+      renderShell();
+      renderContent();
+      showToast(`${emp.name} (${emp.id}) approved and certified. Next refresher: 08 Mar 2027.`);
+    }
+
+    document.getElementById('rework-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const emp = DB.employees.find(x => x.id === DB.reviewingEmpId);
+      const fb = document.getElementById('rework-feedback-input').value;
+      const flagged = Array.from(document.querySelectorAll('#rework-tp-checks input:checked')).map(c => c.value).join(', ');
+      if (emp) {
+        emp.status = 'Needs Rework';
+        emp.reworkNote = `${flagged ? '[' + flagged + '] ' : ''}${fb} (Deadline: 11 Dec 2026)`;
+        DB.notifications.unshift({
+          id: Date.now(), roles: ['associate', 'floor-manager'],
+          title: `Returned for Rework: ${emp.name}`,
+          body: emp.reworkNote,
+          time: 'Just now', unread: true
+        });
+      }
+      document.getElementById('rework-modal').close();
+      DB.reviewingEmpId = null;
+      renderShell();
+      renderContent();
+      showToast(`${emp.name} (${emp.id}) returned for rework with mandatory feedback.`);
+    });
+
+    // Mobile sidebar controls
+    function openMobileSidebar() {
+      document.getElementById('app-sidebar').classList.remove('-translate-x-full');
+      document.getElementById('sidebar-backdrop').classList.remove('hidden');
+    }
+    function closeMobileSidebar() {
+      document.getElementById('app-sidebar').classList.add('-translate-x-full');
+      document.getElementById('sidebar-backdrop').classList.add('hidden');
+    }
+    document.getElementById('open-sidebar').addEventListener('click', openMobileSidebar);
+    document.getElementById('close-sidebar').addEventListener('click', closeMobileSidebar);
+    document.getElementById('sidebar-backdrop').addEventListener('click', closeMobileSidebar);
+  </script>
+
+
+</body></html>

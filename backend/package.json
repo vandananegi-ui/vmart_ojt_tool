@@ -1,0 +1,22 @@
+{
+  "name": "vmart-digital-ojt-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "seed:conversion-checklists": "node scripts/seedConversionChecklists.js",
+    "make:dev-super-admin": "node scripts/makeDevelopmentSuperAdmin.js",
+    "check:clickhouse-employee-source": "node scripts/checkClickHouseEmployeeSource.js",
+    "check:clickhouse-employee-lookup": "node scripts/checkClickHouseEmployeeLookup.js",
+    "check": "node --check src/server.js && node --check src/app.js && node --check src/config/env.js && node --check src/config/database.js && node --check src/services/clickHouseService.js && node --check src/services/clickHouseEmployeeLookupService.js && node --check src/services/clickHouseEmployeeLookupDiagnostic.js && node --check src/security/authentication.js && node --check src/security/authorization.js && node --check src/security/adminTransactions.js && node --check src/security/session.js && node --check src/security/sessionInvalidation.js && node --check src/routes/authRoutes.js && node --check src/routes/adminRoutes.js && node --check src/routes/conversionChecklistRoutes.js && node --check src/routes/developmentRoutes.js && node --check src/dev/mockProvisioning.js && node --check src/models/ConversionChecklistTemplate.js && node --check src/models/ConversionOjtAssignment.js && node --check src/models/ConversionOjtSubmission.js && node --check src/data/conversionChecklistTemplates.js && node --check scripts/checkClickHouseEmployeeSource.js && node --check scripts/checkClickHouseEmployeeLookup.js && node --check scripts/seedConversionChecklists.js && node --check scripts/makeDevelopmentSuperAdmin.js && node --check test/auth.test.js && node --check test/clickHouse.test.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@clickhouse/client": "^1.24.1",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "mongoose": "^9.13.4"
+  }
+}

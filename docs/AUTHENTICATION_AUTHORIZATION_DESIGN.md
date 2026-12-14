@@ -1,0 +1,175 @@
+# Authentication and Authorisation Design
+
+**Status:** Design for review; not implemented.  
+**Scope:** Production identity verification and access foundations for the modular V-Mart Digital OJT application. Conversion OJT is the current release. The design leaves room for Induction, SOC, other OJT programmes, and future reporting without introducing microservices.
+
+## 1. Current project baseline
+
+- `backend/` currently contains an Express health endpoint, dotenv environment loading, and a Mongoose connection. It has no authentication, authorization, ClickHouse integration, or application collections.
+- `frontend/` is a React + Vite shell. Its five-role selector and role navigation are demo UI state only; they are not an identity or access control boundary.
+- `docs/CONVERSION_OJT_REQUIREMENTS.md` defines Conversion OJT review, correction, historical retention, and regional monitoring decisions.
+- No PeopleStrong protocol/configuration, ClickHouse schema/connection details, approved designation mapping, or SSO identity claims are in the project.
+
+## 2. Architecture boundary
+
+Use the existing Node.js/Express/Mongoose backend as a **modular monolith**. Keep identity-provider and employee-directory adapters behind small service interfaces:
+
+- `PeopleStrongAuthProvider`: starts and completes the IT-approved SSO flow, validates the provider response, and returns a trusted provider identity.
+- `EmployeeDirectory`: performs employee verification/lookups and daily synchronisation against ClickHouse.
+- `AccessPolicy`: resolves application roles, permissions, and scope from verified identity plus MongoDB-owned grants.
+- Express middleware and domain services enforce authorization for every protected API and object query. The React shell may display the roles returned by the backend, but cannot grant roles, permissions, identity, or scope.
+
+The provider protocol, endpoints, claims, callback/logout URLs, ClickHouse SQL/schema, and credentials remain unspecified until V-Mart IT supplies them. No values are assumed here.
+
+## A. Authentication flow
+
+1. An employee starts sign-in through the approved PeopleStrong entry point. The backend creates the provider-specific state/nonce and redirect or request using the eventual IT-confirmed protocol. It must validate callback state and provider response cryptographically (signature/issuer/audience/expiry and nonce where applicable) before trusting identity data.
+2. The verified provider identity must include a stable, immutable subject and a trusted employee identifier, or a confirmed server-side mapping from provider subject to employee identifier. Do not trust employee IDs, role selections, or scopes posted by the browser.
+3. The backend verifies the employee against ClickHouse. Missing, inactive, or unverifiable employees are denied. A denial creates no authenticated session.
+4. For an active verified employee, the backend resolves current automatic operational role mappings and active explicit role grants from MongoDB, then derives scope. Employees can hold multiple roles. A role selected in the UI is only a requested context; every request must validate it against current grants and enforce its permission and scope server-side.
+5. On success, create a server-side session and issue only an opaque session cookie. Do not put provider tokens, secrets, roles, permissions, or employee master data in browser local/session storage.
+
+### Identity link
+
+Link a MongoDB application user to a stable internal employee key verified by ClickHouse and a PeopleStrong provider issuer + immutable subject. Enforce uniqueness for the internal employee key and for each `(issuer, subject)` pair. If IT cannot provide a trusted employee key in SSO, IT must confirm a secure subject-to-employee mapping source and lifecycle. Names and organisational descriptions are not identifiers.
+
+### Session, cookie, logout, and expiry
+
+- Preferred design: a cryptographically random opaque session identifier in a host-only cookie; persist only a hash of the identifier in `auth_sessions`. Store the employee key, issue/last-activity times, idle and absolute expiry, revocation state, and an authorization version/reference. Re-evaluate current roles and source verification on protected requests rather than treating browser/session role claims as authority.
+- Production cookie: `Secure`, `HttpOnly`, `Path=/`, no `Domain`, and a `__Host-` name. Use `SameSite=Lax` if compatible with the IT-confirmed SSO response; if the confirmed flow requires cross-site POST, review `SameSite=None; Secure` together with CSRF protections. HTTPS is required in production.
+- Protect state-changing cookie-authenticated requests against CSRF (anti-CSRF token plus Origin/Referer validation as appropriate). Rotate session identifiers after sign-in and privilege changes. Do not use a JWT in localStorage as the browser session.
+- Logout is a backend state-changing request: revoke/delete the server session, clear the cookie using matching attributes, and invoke provider logout only if the confirmed integration supports/needs it.
+- Enforce both idle and absolute session expiry and invalidate sessions on account deactivation, role revocation, or authorization-version change. Exact expiry durations and re-authentication policy require IT/security approval.
+- A development cookie may omit `Secure` only on loopback in explicit development mode; production must refuse that setting. The separate mock mode below is never enabled in production.
+
+## B. ClickHouse employee verification
+
+### Lookup and minimum reference fields
+
+Resolve the actual schema with IT. The approved employee information to verify is:
+
+- Stable employee code/key and employee name.
+- Employment status (with authoritative values that mean active/inactive).
+- Designation.
+- Stable Zone, Region, and Store identifiers (and display names only when needed).
+- Reporting Manager identifier/link.
+
+The exact source object/query, stable keys for organisation nodes, status values, transfer/deactivation semantics, and update timestamp/watermark are unknown. Use parameterized, read-only queries through the directory adapter and a least-privilege ClickHouse service identity. Do not build a competing employee master in MongoDB.
+
+### Access decisions and failure handling
+
+| Directory outcome | Access decision |
+|---|---|
+| Active employee found and identity key matches | Continue to current application-role and permission checks. |
+| Employee missing or inactive | Deny access; revoke active sessions/grants as policy requires and record a redacted audit event. |
+| ClickHouse lookup unavailable, stale, or ambiguous | Fail closed. Do not issue/continue access based on unverified or stale authority; return a generic temporary verification failure and record a safe internal reason code. |
+| Daily sync fails or only partially completes | Do not publish a partial sync. Mark directory state unhealthy; deny protected access that depends on the failed/stale verification until a successful verification/sync restores trusted state. Never treat the last partial run as current. |
+
+The fail-closed behavior is the confirmed business decision. The precise operational recovery policy (whether every protected request is blocked after any sync failure, or a successful direct lookup may restore an individual employee) should be confirmed by IT/security; until then, the safe default is no access when the required verification cannot be established.
+
+### Daily sync and fresh checks
+
+- Run a scheduled daily sync inside the modular monolith (a worker/CLI job, not a separate microservice). It refreshes only the minimum access projection needed for role mapping and scope resolution, plus sync metadata; it does not copy the complete HR employee master.
+- Use an IT-approved full or incremental strategy, stable employee/org keys, idempotent upserts, and a source watermark. Stage a run and make it current atomically only after all pages/checks succeed. A failed run records failure metadata but leaves no partially updated projection to authorize against.
+- Record last attempted and last successful run, source watermark, completion time, counts, and a non-sensitive error category in `directory_sync_state` / `directory_sync_runs`.
+- Perform a direct fresh lookup at sign-in. Re-check before sensitive operations such as role/scope administration, review decisions, exports, and Super Admin actions, and when a transfer/status change is signalled. The exact freshness window for ordinary requests and sensitive actions requires confirmation.
+- Reconcile automatic standard role grants against the current approved designation/hierarchy mapping. End-date or revoke superseded scope grants on transfers; never delete historical submissions or review records. Historical OJT records remain linked to the stable employee key; retain only assignment-time organisation identifiers/snapshot necessary for audit/reporting.
+
+### Audit and privacy
+
+Audit sign-in success/denial, employee verification outcome, sync success/failure, session revocation, and security-relevant access denial with timestamp, correlation ID, actor/subject employee key where available, action, outcome, and safe reason code. Do not log raw SSO assertions/tokens, session identifiers, credentials, full employee records, or sensitive provider errors. Define retention and access controls with V-Mart IT/security.
+
+## C. MongoDB application access model
+
+MongoDB holds application-owned identity links, roles/grants, sessions, configuration, sync metadata, and audit records. ClickHouse remains authoritative for employee status and organisational hierarchy. Any MongoDB directory projection is minimal, clearly marked as a cache, stamped with source verification time, and never an independent source of truth.
+
+| Collection | Purpose and key fields | Relationship / controls |
+|---|---|---|
+| `app_users` | Application profile keyed by `employeeKey`; provider links `{issuer, subject}`; app-level enabled/created/updated metadata; `authorizationVersion`. No copied name, status, or hierarchy unless strictly needed. | Unique employee key and unique provider issuer+subject. HR status is resolved from ClickHouse, not this flag alone. |
+| `role_definitions` | Stable role code, display label, permission keys, scope type, sensitivity, active/version metadata. | Permission catalog is centrally controlled and audited. Users cannot self-edit roles/permissions. |
+| `role_assignments` | Employee key, role code, scope reference/type, grant source (`mapping` or explicit admin grant), effective dates, active/revoked state, granting actor and reason. | Many-to-one from employee to grants; one employee may have multiple roles/scopes. Enforce non-overlapping duplicate active grants. Sensitive grants require explicit authorised assignment. |
+| `role_assignment_events` | Append-only grant/revoke/scope-change events with actor, subject, before/after references, time, reason, correlation ID. | Preserves role history; do not overwrite event history when current grants change. |
+| `employee_access_cache` | Minimal verified projection: employee key, active status, designation code, stable Zone/Region/Store/manager keys, source watermark, sync run ID, verified/synced time. | Optional operational projection only; not an HR master and not usable when stale or sync state is unhealthy. Avoid names and unrelated HR fields. |
+| `directory_sync_runs` | Daily sync run ID, start/end, status, watermark, counts, safe error category. | Append-only run records; latest successful fully committed run is referenced by directory state. |
+| `directory_sync_state` | One current state document per source, including last attempt/success and health. | Atomic update only after successful complete sync. Failure makes dependent authorization fail closed. |
+| `auth_sessions` | Hash of opaque session ID, employee key, issued/last-used/idle/absolute expiry, revoked state, authorization version. | TTL index on expiry for cleanup, but middleware must enforce expiry/revocation itself. Never store raw cookie token or provider credentials. |
+| `audit_logs` | Append-only security and administration events: actor, subject, action, scope reference, outcome, reason, time, correlation ID, minimal change summary. | Restricted write/read access; no raw identity assertions, credentials, or unnecessary employee data. |
+
+Do not create OJT submission/checklist collections as part of this authentication design; those belong to the OJT workflow stage. When added later, protect each document query by employee key and current scope, while keeping historical records anchored to the original employee key and assignment context.
+
+### Scope model
+
+Represent scope grants by stable source identifiers, not display names: `self` (employee key), `store` (store key), `region` (region key), `zone` (zone key), `organisation` (organisation boundary), and `platform`. Do not accept a scope identifier from the browser as proof of access. Derive effective scope from ClickHouse-verified organisational information plus an authorized MongoDB grant. L&D's organisation-wide training administration is not a grant to edit ClickHouse HR records.
+
+## D. Development-only mock authentication
+
+Mock authentication is a local development adapter only. It must exercise the same `app_users`/role resolution, permission middleware, scope checks, and self-approval prohibition as production; it must not inject a trusted permission bypass.
+
+- Disabled unless an explicit local development setting is enabled. Startup must fail if mock mode is enabled when `NODE_ENV=production` or in any deployed environment.
+- Use a fixed allowlist of conspicuously synthetic identities (for example `TEST-ASSOCIATE-001`), clearly labelled in the interface and logs as mock. Never use real employee data or credentials and never claim PeopleStrong authentication occurred.
+- Provide a local-only mechanism to select among the allowlisted synthetic identities and their test role/scope fixtures. Backend resolves those fixtures and still enforces permissions and object scope for every API call.
+- Mock sessions are separate from production sessions, bound to loopback, short-lived, and cannot be exchanged for PeopleStrong identity. Do not seed production Super Admins or real employee records from mock fixtures.
+- No production endpoints, browser switcher, or request header may activate mock mode. Environment and deployment safeguards must be verified before implementation.
+
+## E. Role and permission matrix
+
+Permissions below are capability boundaries, not a promise that the workflow UI/API exists yet. Deny by default. Store scope and record-level checks apply in backend services for every action.
+
+| Role | Scope | Conversion OJT release permissions | Future/inactive capabilities and limits |
+|---|---|---|---|
+| Associate | Own employee key and assigned work | Read own assigned Conversion Champ checklist/status/history/feedback; save/resume/submit own work; correct/resubmit only when returned. No review/approval or access to another employee. | No Induction/SOC access until enabled and assigned. |
+| Floor Manager | Own employee key and assigned work | Read own assigned FM Conversion Coach checklist/status/history/feedback; save/resume/submit own work; correct/resubmit when returned. No approval of own submission. | Any observation/assignment of other employees requires an explicit approved permission; not inferred from designation. |
+| Store Manager / ASM | Authorised store key(s) | Monitor/assign in scope as configured; review submissions for employees in authorised store; approve or return with required comments; view store progress/reporting. Cannot approve own submission. | No region/zone/global access by default. |
+| RM | Assigned region key(s) | Read regional progress, statuses, and reports for assigned region. No routine second-level approval. | No mutation of submissions or review decisions unless later explicitly approved. |
+| Zonal Trainer | Assigned zone key(s) | Read-only monitoring/reporting for Conversion OJT in assigned zone if enabled for this release. | Programme editing and approvals are not implied by trainer role; other training workflows remain inactive until approved. |
+| L&D Admin | Organisation-wide training administration | Manage Conversion programme/checklist content and versions and view authorized training reports, per the approved Conversion requirements. | Future Induction/SOC programmes can be added to the same content administration boundary. Cannot edit ClickHouse employee master or manage platform Super Admins. |
+| HR Ops (future restricted role) | Explicitly assigned HR-related scope, if later approved | **Inactive in current release; no permissions by default.** | Define exact read/update workflow and separation from ClickHouse master data before activation. |
+| Super Admin | Platform | Manage app users/role grants and access scope, platform settings/monitoring, and audit/access records. No ordinary Conversion review or content ownership. | Cannot edit HR master records or L&D-owned checklist content. Changes must be audited; protect the last active Super Admin. |
+
+Use permission keys such as `conversion.assignment.read_self`, `conversion.assignment.submit_self`, `conversion.review.store`, `conversion.progress.read_region`, `conversion.progress.read_zone`, `training.content.manage`, `training.reports.read_org`, `platform.role_assignment.manage`, `platform.scope.manage`, `platform.audit.read`, and `platform.settings.manage`. The final catalog and route mapping should be reviewed with business/security before implementation. A role name or designation alone never grants sensitive permissions.
+
+### Backend enforcement rules
+
+- Middleware/service sequence: authenticate session → verify current employee status/source health → load current grants → require named permission → constrain repository query to derived scope → perform object-level checks → audit sensitive outcome.
+- Build scope filters on the server. Reject or ignore client-supplied employee/store/region/zone scope values unless they are merely filters intersected with the caller's authorized scope.
+- Enforce self-approval in the review service by comparing authenticated reviewer employee key with submission owner key; reject and audit a match even if a review permission is otherwise present.
+- Keep RM read/report-only for Conversion review. Frontend menu visibility is usability only; every API enforces the same controls.
+- On transfer, use current ClickHouse scope for new access and queries, end-date previous scoped grants, increment authorization version/revoke sessions as needed, and preserve previous OJT history.
+
+## F. Super Admin provisioning and protection
+
+1. Do not hard-code an employee code, provider subject, password, token, or production account. No public unauthenticated bootstrap endpoint is permitted.
+2. Before any production Super Admin exists, V-Mart IT/security and the application owner verify the initial administrator's PeopleStrong identity through the approved SSO flow and employee lookup. A controlled one-time deployment/operator procedure links that verified identity to the first explicit platform grant. Record approver/operator, subject, time, and reason in audit history. The precise controlled procedure and separation-of-duties approver require IT approval.
+3. After bootstrap, only an active authorized Super Admin can request additional Super Admin grants. Require fresh identity/employee verification, recent re-authentication where supported, an explicit reason, and audit events. Define whether a second approver is required with IT/security.
+4. Grant/revoke/downgrade operations run transactionally. Before removing or downgrading an administrator, atomically verify another active Super Admin remains. Reject the operation if it would remove the last one; handle concurrent changes so two administrators cannot remove each other simultaneously.
+5. Re-check identity status and explicit grant on sensitive administration requests. Revoke sessions and access promptly when the identity is inactive, the grant is revoked, or the employee is transferred outside an authorized scope.
+
+## IT dependencies and unresolved questions
+
+Obtain and approve the following before implementation; do not request secrets in chat or commit them:
+
+### PeopleStrong / security
+
+- Supported integration protocol and exact version (for example, SAML or OIDC only if IT confirms), provider metadata/discovery details, validation keys/certificates, authorization/token endpoints as applicable, scopes, logout behavior, and environment-specific configuration.
+- Trusted immutable subject and employee identifier fields/claims, issuer and audience expectations, identity-linking rules, claim signing/validation requirements, clock skew policy, and handling when employee ID is absent or changed.
+- Approved callback/redirect/logout URLs, application origins, HTTPS/TLS and cookie domain policy, proxy/header trust configuration, production secret delivery/rotation, and allowed dev/test environments.
+- MFA/step-up and re-authentication requirements for reviews, role changes, and Super Admin operations; session idle/absolute lifetimes and logout/session revocation expectations.
+- Initial Super Admin identity verification, approval/operator procedure, additional-admin approval model, audit retention, and incident response owner.
+
+### ClickHouse / employee data
+
+- Approved host/database/schema/table/view and stable employee, Zone, Region, Store, and Reporting Manager keys; parameterized lookup query or approved API; read-only account provisioning, network/TLS, secret rotation, availability target, and rate limits.
+- Exact employment status codes, employee key lifecycle/rehires, transfers, manager mapping, org hierarchy semantics, source update timestamp/watermark, and treatment of deleted/missing records.
+- Full vs incremental daily sync method, allowed sync window, expected row volume, timeout/retry rules, reconciliation checks, failure notification/owner, and recovery criteria.
+- Required freshness for login, ordinary requests, reviews, exports, role/scope changes, and Super Admin actions, including whether a direct verified lookup restores access after a failed scheduled sync.
+
+### Business / governance
+
+- Approved designation/hierarchy-to-standard-role mapping, Store Manager/ASM reviewer assignment and authorized store-scope mapping, and who approves mapping changes.
+- Which roles are active in this release (including whether Zonal Trainer receives current Conversion read/report access), detailed permission keys, and which sensitive/additional roles require explicit assignment.
+- HR Ops's future purpose/scope; exact policy for organization-wide access boundaries; whether Super Admin additions require a second approver.
+- Data retention for identity links, minimal employee access projections, sessions, role history, sync logs, and audit events.
+
+## Review gate and next stage
+
+This document proposes the design only. No code, packages, database contents, or integrations were changed. Review the IT dependencies and unresolved policy choices, then approve this design before implementing authentication, authorization, ClickHouse access, or Super Admin workflows.

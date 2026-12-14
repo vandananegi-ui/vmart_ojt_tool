@@ -1,0 +1,31 @@
+@import url('https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Mono:wght@500&family=Red+Hat+Text:wght@600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block');
+
+:root {
+  font-family: 'Instrument Sans', sans-serif;
+  color: #111827;
+  background: #f8f9fa;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  --primary: #9e001f;
+  --primary-tint: #fef2f2;
+  --ink: #111827;
+  --muted: #4b5563;
+  --background: #f8f9fa;
+  --surface: #fff;
+  --surface-low: #f8f9fa;
+  --surface-container: #f1f3f5;
+  --outline-variant: #e5e7eb;
+  --info-container: #e0f2fe;
+  --info-ink: #075985;
+  --display: 'Red Hat Text', sans-serif;
+  --mono: 'Red Hat Mono', monospace;
+}
+
+* { box-sizing: border-box; }
+body { min-width: 320px; min-height: 100vh; margin: 0; }
+button, select { font: inherit; }
+button { cursor: pointer; }
+.material-symbols-outlined { font-family: 'Material Symbols Outlined'; font-weight: normal; font-style: normal; font-size: 24px; line-height: 1; letter-spacing: normal; text-transform: none; display: inline-block; white-space: nowrap; direction: ltr; -webkit-font-feature-settings: 'liga'; -webkit-font-smoothing: antialiased; }
