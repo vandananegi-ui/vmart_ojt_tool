@@ -7,6 +7,7 @@ import { requireAuthentication, requireCsrf } from '../security/authentication.j
 import { effectiveGrants, requirePermission } from '../security/authorization.js'
 import { requireStoreReviewFor } from '../security/authorization.js'
 import { mockIdentityFixtures } from '../dev/roleCatalog.js'
+import { addCalendarMonths, createEmployeeNotification } from '../services/ojtAssignmentService.js'
 
 const ratings = new Set(['Always', 'Sometimes', 'Never'])
 
@@ -28,11 +29,12 @@ async function ownChecklist(request) {
   const assignment = await ConversionOjtAssignment.findOne({
     employeeKey: request.auth.user.employeeKey,
     designation,
-  }).lean()
+  }).sort({ assignedAt: -1, _id: -1 }).lean()
   if (!assignment) return { error: 'A Conversion OJT checklist has not been assigned to this account.', status: 404 }
 
+  if (assignment.checklistSnapshot) return { assignment, template: assignment.checklistSnapshot }
   const template = await ConversionChecklistTemplate.findById(assignment.checklistTemplateId)
-    .select('designation version title sourceSheet sections items evaluationScale marksVisibleToLearner')
+    .select('code designation version title sourceSheet sections items evaluationScale marksVisibleToLearner maxMarksPerObservation passThresholdPercentage scoredObservationCountConfirmed')
     .lean()
   if (!template || template.designation !== designation) {
     return { error: 'The assigned checklist is unavailable.', status: 503 }
@@ -44,7 +46,9 @@ function serializeLearnerChecklist({ assignment, template }) {
   const latestAttempt = assignment.submissionHistory?.at(-1)
   return {
     template: {
+      code: template.code,
       designation: template.designation,
+      version: template.version,
       title: template.title,
       sourceSheet: template.sourceSheet,
       sections: template.sections.map((section) => ({
@@ -61,12 +65,18 @@ function serializeLearnerChecklist({ assignment, template }) {
     },
     assignment: {
       status: assignment.status,
+      assignmentType: assignment.assignmentType || 'initial',
+      assignedAt: assignment.assignedAt,
+      dueAt: assignment.dueAt ?? null,
       reviewLevel: assignment.currentReviewLevel,
       reviewHistory: latestAttempt?.reviews?.map(({ decision, reviewerEmployeeKey, comment, occurredAt }) => ({
         decision, reviewerEmployeeKey, comment, occurredAt,
       })) ?? [],
       result: assignment.status === 'completed' && latestAttempt?.status === 'approved'
         ? latestAttempt.assessmentResult?.outcome ?? null
+        : null,
+      assessmentResult: assignment.status === 'completed' && latestAttempt?.status === 'approved'
+        ? latestAttempt.assessmentResult ?? null
         : null,
       responses: assignment.draftResponses.map(({ itemKey, rating, remarks, remarkedByEmployeeKey, remarkedAt }) => ({
         itemKey, rating, remarks, remarkedByEmployeeKey, remarkedAt,
@@ -162,21 +172,24 @@ function itemList(template) {
   return [...template.sections.flatMap((section) => section.items), ...template.items]
 }
 
-function calculateAssessmentResult(template, attempt, calculatedAt) {
+function calculateAssessmentResult(template, attempt, calculatedAt, ruleSnapshot = null) {
   if (template.scoredObservationCountConfirmed !== true) return null
   const items = itemList(template)
-  const markByOption = new Map(template.evaluationScale.map(({ option, marks }) => [option, marks]))
+  const scoringRules = ruleSnapshot?.scoringRules
+    ? ruleSnapshot.scoringRules.map(({ response, points }) => [response, points])
+    : template.evaluationScale.map(({ option, marks }) => [option, marks])
+  const markByOption = new Map(scoringRules)
   const responseByKey = new Map(attempt.responseSnapshot.map((entry) => [entry.itemKey, entry.rating]))
   if (!items.length || responseByKey.size !== items.length || items.some((item) => !responseByKey.has(item.itemKey))) return null
   const totalMarks = items.reduce((total, item) => total + (markByOption.get(responseByKey.get(item.itemKey)) ?? Number.NaN), 0)
-  const maxMarks = items.length * template.maxMarksPerObservation
+  const maxMarks = items.length * (template.maxMarksPerObservation || 2)
   if (!Number.isFinite(totalMarks) || maxMarks < 1) return null
   const percentage = Number(((totalMarks / maxMarks) * 100).toFixed(2))
   return {
     totalMarks,
     maxMarks,
     percentage,
-    outcome: percentage >= template.passThresholdPercentage ? 'Pass' : 'Fail',
+    outcome: percentage >= (ruleSnapshot?.passingPercentage ?? template.passThresholdPercentage) ? 'Pass' : 'Fail',
     calculatedAt,
   }
 }
@@ -217,7 +230,7 @@ function reportRows(assignments, templateById) {
       employeeKey: assignment.employeeKey,
       designation: assignment.designation,
       storeKey: attempt.reviewChain?.[0]?.storeKey ?? null,
-      templateTitle: template?.title ?? 'Conversion OJT',
+      templateTitle: assignment.checklistSnapshot?.title ?? template?.title ?? 'Conversion OJT',
       attemptNumber: attempt.attemptNumber,
       outcome,
       completedAt: attempt.reviews?.at(-1)?.occurredAt ?? attempt.submittedAt,
@@ -289,7 +302,7 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
       const templateById = new Map(templates.map((template) => [template._id.toString(), template]))
       const items = assignments.flatMap((assignment) => {
         const attempt = assignment.submissionHistory?.at(-1)
-        const template = templateById.get(assignment.checklistTemplateId.toString())
+        const template = assignment.checklistSnapshot || templateById.get(assignment.checklistTemplateId.toString())
         if (!attempt || attempt.status !== 'submitted' || !template) return []
         const wordingByKey = new Map(itemList(template).map((item) => [item.itemKey, item.wording]))
         return [{
@@ -407,10 +420,12 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
           nextLevel = nextReviewer.level
           nextStore = nextReviewer.storeKey
         } else {
-          const template = await ConversionChecklistTemplate.findById(assignment.checklistTemplateId)
+          const template = assignment.checklistSnapshot || await ConversionChecklistTemplate.findById(assignment.checklistTemplateId)
             .select('sections items evaluationScale maxMarksPerObservation passThresholdPercentage scoredObservationCountConfirmed')
             .lean()
-          assessmentResult = template ? calculateAssessmentResult(template, latestAttempt, occurredAt) : null
+          assessmentResult = template
+            ? calculateAssessmentResult(template, latestAttempt, occurredAt, assignment.ruleSnapshot)
+            : null
           if (!assessmentResult) {
             response.status(409).json({ error: 'The complete checklist could not be scored. No approval was recorded.' })
             return
@@ -455,15 +470,58 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
           currentReviewerEmployeeKey: nextReviewer?.reviewerEmployeeKey ?? null,
           currentReviewLevel: nextLevel,
           reviewStoreKey: nextStore,
+          ...(nextStatus === 'completed' ? {
+            completedAt: occurredAt,
+            nextRefresherEligibleAt: assessmentResult.outcome === 'Pass' && assignment.ruleSnapshot
+              ? addCalendarMonths(occurredAt, assignment.ruleSnapshot.refresherIntervalValue)
+              : null,
+          } : {}),
         },
       }, { returnDocument: 'after', runValidators: true }).lean()
       if (!updated) {
         response.status(409).json({ error: 'The review changed while you were acting. Refresh the pending review list.' })
         return
       }
+      if (body.decision === 'returned') {
+        await createEmployeeNotification({
+          employeeKey: assignment.employeeKey,
+          eventKey: `assignment:${assignment._id}:attempt:${latestAttempt.attemptNumber}:returned`,
+          type: 'submission_returned',
+          title: 'Conversion OJT returned for correction',
+          message: 'Your reviewer returned this submission. Review the remarks on your checklist and resubmit it.',
+          relatedAssignmentId: assignment._id,
+        })
+      } else if (updated.status === 'completed') {
+        await createEmployeeNotification({
+          employeeKey: assignment.employeeKey,
+          eventKey: `assignment:${assignment._id}:attempt:${latestAttempt.attemptNumber}:approved`,
+          type: 'submission_approved',
+          title: 'Conversion OJT approved',
+          message: 'Your Conversion OJT review is complete.',
+          relatedAssignmentId: assignment._id,
+        })
+        await createEmployeeNotification({
+          employeeKey: assignment.employeeKey,
+          eventKey: `assignment:${assignment._id}:attempt:${latestAttempt.attemptNumber}:result`,
+          type: 'result_available',
+          title: `Conversion OJT result: ${assessmentResult.outcome}`,
+          message: `Your approved Conversion OJT result is ${assessmentResult.outcome}.`,
+          relatedAssignmentId: assignment._id,
+        })
+        if (assessmentResult.outcome === 'Pass' && updated.nextRefresherEligibleAt) {
+          await createEmployeeNotification({
+            employeeKey: assignment.employeeKey,
+            eventKey: `assignment:${assignment._id}:refresher-eligible`,
+            type: 'refresher_eligible',
+            title: 'Refresher eligibility date set',
+            message: `Your next refresher may be assigned from ${updated.nextRefresherEligibleAt.toLocaleDateString('en-IN', { timeZone: 'UTC' })}, subject to the active OJT rule.`,
+            relatedAssignmentId: assignment._id,
+          })
+        }
+      }
       response.json({ reviewed: true, decision: body.decision, status: updated.status, nextReviewLevel: updated.currentReviewLevel })
     } catch {
-      response.status(503).json({ error: 'The checklist review could not be saved.' })
+      response.status(503).json({ error: 'The checklist review or its employee notification could not be confirmed. Refresh the review and history before retrying.' })
     }
   })
 
@@ -637,7 +695,7 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
       const attemptNumber = Math.max(maxLegacyAttempt, maxEmbeddedAttempt) + 1
       const reviewChain = buildMockReviewChain(request.auth.user.employeeKey, template.designation)
       if (!reviewChain?.length) {
-        response.status(503).json({ error: 'A configured development reviewer chain is not available for this checklist.' })
+        response.status(503).json({ error: 'The required reviewer mapping is not configured. Your saved draft is unchanged; contact your administrator before submitting.' })
         return
       }
       const snapshot = items.map((item) => {
@@ -658,7 +716,7 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
       })
       const nextAttempt = {
         attemptNumber,
-        checklistTemplateId: template._id,
+        checklistTemplateId: assignment.checklistTemplateId,
         templateVersion: template.version,
         responseSnapshot: snapshot,
         status: 'submitted',
@@ -670,7 +728,7 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
         _id: assignment._id,
         employeeKey: request.auth.user.employeeKey,
         designation: template.designation,
-        checklistTemplateId: template._id,
+        checklistTemplateId: assignment.checklistTemplateId,
         status: { $in: ['assigned', 'in_progress', 'returned'] },
         $expr: {
           $eq: [
@@ -691,6 +749,19 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
 
       if (!updated) {
         response.status(409).json({ error: 'This checklist has already been submitted or its status changed. Reload and try again.' })
+        return
+      }
+      try {
+        await createEmployeeNotification({
+          employeeKey: assignment.employeeKey,
+          eventKey: `assignment:${assignment._id}:attempt:${attemptNumber}:submitted`,
+          type: 'submission_received',
+          title: 'Conversion OJT submission received',
+          message: 'Your checklist submission was received and is awaiting reviewer action.',
+          relatedAssignmentId: assignment._id,
+        })
+      } catch {
+        response.status(503).json({ error: 'Your checklist was submitted, but its notification could not be confirmed. Check your checklist status before retrying.' })
         return
       }
       response.status(201).json({ submitted: true, status: 'submitted', reviewLevel: reviewChain[0].level, attemptNumber, submittedAt })

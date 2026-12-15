@@ -15,11 +15,21 @@ import RoleAssignmentEvent from '../src/models/RoleAssignmentEvent.js'
 import RoleDefinition from '../src/models/RoleDefinition.js'
 import ConversionChecklistTemplate from '../src/models/ConversionChecklistTemplate.js'
 import ConversionOjtAssignment from '../src/models/ConversionOjtAssignment.js'
+import ConversionOjtRuleTemplate from '../src/models/ConversionOjtRuleTemplate.js'
 import ConversionOjtSubmission from '../src/models/ConversionOjtSubmission.js'
+import EmployeeNotification from '../src/models/EmployeeNotification.js'
 import { invalidateEmployeeSessions } from '../src/security/sessionInvalidation.js'
 import { mockRoleDefinitions } from '../src/dev/roleCatalog.js'
 import { provisionDevelopmentSuperAdmin } from '../src/dev/mockProvisioning.js'
 import { hashPassword, verifyPassword } from '../src/security/passwords.js'
+import {
+  addCalendarDays,
+  addCalendarMonths,
+  createOjtAssignment,
+  initializeOjtConfiguration,
+  processDueAssignmentNotifications,
+  processDueRefreshers,
+} from '../src/services/ojtAssignmentService.js'
 import {
   LOCAL_TRANSITION_KEY,
   performLocalSuperAdminTransition,
@@ -27,8 +37,14 @@ import {
   validateLocalTransitionConfiguration,
 } from '../scripts/createLocalSuperAdmin.js'
 
-const testUri = 'mongodb://127.0.0.1:27017/vmart_digital_ojt_auth_test'
-const allModels = [AppUser, BootstrapState, AuditLog, AuthSession, LoginAttempt, RoleAssignment, RoleAssignmentEvent, RoleDefinition, ConversionChecklistTemplate, ConversionOjtAssignment, ConversionOjtSubmission]
+const defaultTestUri = 'mongodb://127.0.0.1:27017/vmart_digital_ojt_auth_test'
+const testUri = process.env.TEST_MONGODB_URI || defaultTestUri
+const testUriParts = new URL(testUri)
+if (!['127.0.0.1', 'localhost', '[::1]', '::1'].includes(testUriParts.hostname)
+  || testUriParts.pathname === '/vmart_digital_ojt') {
+  throw new Error('Tests must target an isolated loopback database other than vmart_digital_ojt.')
+}
+const allModels = [AppUser, BootstrapState, AuditLog, AuthSession, LoginAttempt, RoleAssignment, RoleAssignmentEvent, RoleDefinition, ConversionChecklistTemplate, ConversionOjtAssignment, ConversionOjtRuleTemplate, ConversionOjtSubmission, EmployeeNotification]
 let server
 let baseUrl
 let standaloneServer
@@ -82,11 +98,11 @@ async function standaloneLogin(username, password, origin = standaloneBaseUrl) {
   return { response, body: await response.json(), cookies: readCookies(response) }
 }
 
-async function standaloneRequest(path, { cookies = [], method = 'GET', body } = {}) {
+async function standaloneRequest(path, { cookies = [], method = 'GET', body, csrf = true } = {}) {
   const headers = { origin: standaloneBaseUrl }
   if (cookies.length) headers.cookie = cookies.join('; ')
   if (body !== undefined) headers['content-type'] = 'application/json'
-  if (method !== 'GET') {
+  if (method !== 'GET' && csrf) {
     const token = getCookie(cookies, 'vmart_dev_csrf')
     if (token) headers['x-csrf-token'] = decodeURIComponent(token)
   }
@@ -117,6 +133,31 @@ async function createStandaloneUser({ employeeKey = 'EMP-LOGIN-001', password = 
     status: 'active',
     grantedByEmployeeKey: 'TEST-HARNESS',
     reason: 'Standalone authentication test fixture.',
+  })
+  return user
+}
+
+async function createStandaloneAdmin(employeeKey = 'TEST-ADMIN-001') {
+  const user = await AppUser.create({
+    employeeKey,
+    identityLinks: [{ issuer: 'urn:vmart:standalone-password', subject: employeeKey }],
+    displayName: 'Test Super Admin',
+    designation: 'Super Admin',
+    passwordHash: await hashPassword('test-super-admin-password'),
+    status: 'active',
+  })
+  for (const code of ['super-admin', 'associate', 'floor-manager']) {
+    const role = mockRoleDefinitions.find((definition) => definition.code === code)
+    await RoleDefinition.updateOne({ code }, { $setOnInsert: role }, { upsert: true })
+  }
+  await RoleAssignment.create({
+    employeeKey,
+    roleCode: 'super-admin',
+    scope: { type: 'platform', id: 'test-platform' },
+    grantSource: 'initial-bootstrap',
+    status: 'active',
+    grantedByEmployeeKey: 'TEST-HARNESS',
+    reason: 'Isolated employee-management test fixture.',
   })
   return user
 }
@@ -467,6 +508,89 @@ describe('development authentication and authorization foundation', () => {
     assert.ok(authorized.body.items.some((item) => item.eventType === 'role_granted' && item.actorEmployeeKey === 'TEST-ACTOR'))
   })
 
+  it('serves real dashboard aggregates only to platform administrators', async () => {
+    const associate = await login('associate-self')
+    let result = await apiRequest('/api/admin/dashboard', { cookies: associate.cookies })
+    assert.equal(result.response.status, 403)
+
+    const { session: admin } = await grantAuditReadForTest()
+    result = await apiRequest('/api/admin/dashboard', { cookies: admin.cookies })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.assignments.total, 0)
+    assert.equal(result.body.assignments.notStarted, 0)
+    assert.equal(result.body.assignments.passed, 0)
+
+    const template = await createConversionTemplate('associate')
+    const makeAssignment = (employeeKey, status, currentReviewLevel = null, outcome = null) => ({
+      employeeKey,
+      designation: 'associate',
+      checklistTemplateId: template._id,
+      status,
+      currentReviewLevel,
+      assignedByEmployeeKey: 'TEST-ADMIN',
+      ...(outcome ? {
+        submissionHistory: [{
+          attemptNumber: 1,
+          checklistTemplateId: template._id,
+          templateVersion: template.version,
+          responseSnapshot: [],
+          status: 'approved',
+          submittedAt: new Date(),
+          assessmentResult: {
+            totalMarks: outcome === 'Pass' ? 8 : 4,
+            maxMarks: 10,
+            percentage: outcome === 'Pass' ? 80 : 40,
+            outcome,
+            calculatedAt: new Date(),
+          },
+        }],
+      } : {}),
+    })
+    await ConversionOjtAssignment.create([
+      makeAssignment('DASH-ASSIGNED', 'assigned'),
+      makeAssignment('DASH-IN-PROGRESS', 'in_progress'),
+      makeAssignment('DASH-SUBMITTED-L1', 'submitted', 'L1'),
+      makeAssignment('DASH-SUBMITTED-L2', 'submitted', 'L2'),
+      makeAssignment('DASH-PASSED', 'completed', null, 'Pass'),
+      makeAssignment('DASH-FAILED', 'completed', null, 'Fail'),
+    ])
+    const floorManagerTemplate = await createConversionTemplate('floor_manager')
+    await ConversionOjtAssignment.create({
+      employeeKey: 'DASH-FM-ASSIGNED',
+      designation: 'floor_manager',
+      checklistTemplateId: floorManagerTemplate._id,
+      assignedByEmployeeKey: 'TEST-ADMIN',
+      status: 'assigned',
+    })
+    await AppUser.create({ employeeKey: 'DASH-DISABLED', status: 'disabled' })
+
+    result = await apiRequest('/api/admin/dashboard', { cookies: admin.cookies })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.activeApplicationAccounts, await AppUser.countDocuments({ status: 'active' }))
+    assert.equal(result.body.activeEmployeeCount, null)
+    assert.equal(result.body.assignments.total, 7)
+    assert.equal(result.body.assignments.notStarted, 2)
+    assert.equal(result.body.assignments.inProgress, 1)
+    assert.equal(result.body.assignments.submittedAwaitingReview, 2)
+    assert.equal(result.body.assignments.awaitingL1, 1)
+    assert.equal(result.body.assignments.awaitingL2, 1)
+    assert.equal(result.body.assignments.completed, 2)
+    assert.equal(result.body.assignments.passed, 1)
+    assert.equal(result.body.assignments.failed, 1)
+    assert.equal(result.body.overdueAssignmentCount, 0)
+    assert.equal(result.body.overdueTrackingUnavailableReason, null)
+
+    result = await apiRequest('/api/admin/dashboard?designation=associate', { cookies: admin.cookies })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.assignments.total, 6)
+    result = await apiRequest('/api/admin/dashboard?designation=floor_manager', { cookies: admin.cookies })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.assignments.total, 1)
+    assert.equal(result.body.assignments.notStarted, 1)
+    result = await apiRequest('/api/admin/dashboard?designation=unknown', { cookies: admin.cookies })
+    assert.equal(result.response.status, 400)
+  })
+
   it('denies unauthenticated and insufficient-permission role mutations', async () => {
     const { assignment } = await grantAuditReadForTest()
     const associate = await login('associate-store-a')
@@ -596,6 +720,7 @@ describe('development authentication and authorization foundation', () => {
     const superAdminRole = result.body.roles.find((role) => role.code === 'super-admin')
     assert.ok(superAdminRole.permissions.includes('training.content.manage'))
     assert.ok(superAdminRole.permissions.includes('platform.role_assignment.manage'))
+    assert.deepEqual(result.body.trainingPermissions, ['training.content.manage', 'training.reports.read.organisation'])
 
     await RoleDefinition.updateOne(
       { code: 'super-admin' },
@@ -612,6 +737,26 @@ describe('development authentication and authorization foundation', () => {
     assert.equal(Object.hasOwn(result.body.items[0], 'identityLinks'), false)
     result = await apiRequest('/api/admin/users?search=x', { cookies: session.cookies })
     assert.equal(result.response.status, 400)
+  })
+
+  it('exposes only active role assignment metadata to platform administrators', async () => {
+    const target = await login('floor-manager-self')
+    const { session: admin } = await grantAuditReadForTest()
+    const employeeKey = target.body.user.employeeKey
+    let result = await apiRequest(`/api/admin/users/${employeeKey}/role-assignments`)
+    assert.equal(result.response.status, 401)
+
+    const associate = await login('associate-store-a')
+    result = await apiRequest(`/api/admin/users/${employeeKey}/role-assignments`, { cookies: associate.cookies })
+    assert.equal(result.response.status, 403)
+
+    result = await apiRequest(`/api/admin/users/${employeeKey}/role-assignments`, { cookies: admin.cookies })
+    assert.equal(result.response.status, 200)
+    assert.ok(result.body.items.length > 0)
+    assert.ok(result.body.items.every((item) => item.id && item.roleCode && item.scope))
+    assert.equal(JSON.stringify(result.body).includes('passwordHash'), false)
+    assert.equal(JSON.stringify(result.body).includes('identityLinks'), false)
+    assert.equal((await apiRequest('/api/admin/users/NO-SUCH-USER/role-assignments', { cookies: admin.cookies })).response.status, 404)
   })
 
   it('assigns roles only to existing active users, records history and audit, and invalidates sessions on revocation', async () => {
@@ -1048,7 +1193,7 @@ describe('development authentication and authorization foundation', () => {
     }).hostname, '::1')
     assert.throws(() => validateLocalTransitionConfiguration({
       ...validConfig,
-      mongodbUri: testUri,
+      mongodbUri: defaultTestUri,
     }), /test database/)
     assert.throws(() => validateLocalTransitionConfiguration({
       ...validConfig,
@@ -1535,6 +1680,35 @@ describe('development authentication and authorization foundation', () => {
     assert.equal(await ConversionOjtSubmission.countDocuments({ assignmentId: assignment._id }), 0)
   })
 
+  it('submits a rule-assigned checklist that uses an embedded template snapshot', async () => {
+    await initializeOjtConfiguration()
+    const employee = await createStandaloneUser({ employeeKey: 'TEST-ASSOCIATE-001' })
+    const assignment = await createOjtAssignment({
+      employeeKey: employee.employeeKey,
+      actorEmployeeKey: 'TEST-HARNESS',
+    })
+    const session = await standaloneLogin(employee.employeeKey, 'correct-horse-battery-staple')
+    const checklist = await standaloneRequest('/api/conversion/checklists/mine', { cookies: session.cookies })
+    assert.equal(checklist.response.status, 200)
+    assert.ok(assignment.checklistSnapshot)
+
+    const items = [
+      ...checklist.body.template.sections.flatMap((section) => section.items),
+      ...checklist.body.template.items,
+    ]
+    const submitted = await standaloneRequest('/api/conversion/checklists/mine/submit', {
+      cookies: session.cookies,
+      method: 'POST',
+      body: { responses: items.map(({ itemKey }) => ({ itemKey, rating: 'Always' })) },
+    })
+    assert.equal(submitted.response.status, 201)
+    assert.equal(submitted.body.status, 'submitted')
+
+    const persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(persisted.submissionHistory[0].checklistTemplateId.toString(), assignment.checklistTemplateId.toString())
+    assert.equal(persisted.submissionHistory[0].responseSnapshot.length, items.length)
+  })
+
   it('rejects incomplete, invalid and unknown checklist observations without mutating assignment state', async () => {
     const template = await createConversionTemplate('associate', [
       { itemKey: 'required-1', originalSerial: 1, order: 1, wording: 'Required one.' },
@@ -1990,5 +2164,698 @@ describe('development authentication and authorization foundation', () => {
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /only be enabled when NODE_ENV is development/)
     assert.doesNotMatch(result.stdout + result.stderr, /mongodb:\/\/127\.0\.0\.1/)
+  })
+
+  it('allows only a Super Admin to create searchable employee accounts and returns a one-time token only once', async () => {
+    const admin = await createStandaloneAdmin()
+    const adminSession = await standaloneLogin(admin.employeeKey, 'test-super-admin-password')
+    assert.equal(adminSession.response.status, 200)
+
+    const unsupported = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'EMP-UNMAPPED-001', displayName: 'Unmapped Employee', designation: 'Store Manager / ASM' },
+    })
+    assert.equal(unsupported.response.status, 400)
+    assert.equal(await AppUser.countDocuments({ employeeKey: 'EMP-UNMAPPED-001' }), 0)
+
+    const csrfDenied = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'EMP-CSRF-DENIED', displayName: 'No CSRF', designation: 'Associate' },
+      csrf: false,
+    })
+    assert.equal(csrfDenied.response.status, 403)
+    assert.equal(await AppUser.countDocuments({ employeeKey: 'EMP-CSRF-DENIED' }), 0)
+
+    const created = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: ' emp-onboard-001 ', displayName: 'New Employee', designation: 'Associate' },
+    })
+    assert.equal(created.response.status, 201)
+    assert.equal(created.body.employee.employeeKey, 'EMP-ONBOARD-001')
+    assert.equal(created.body.employee.hasPassword, false)
+    assert.equal(created.body.employee.hasLinkedIdentity, true)
+    assert.deepEqual(created.body.roleAssignment, {
+      roleCode: 'associate',
+      label: 'Associate',
+      scope: { type: 'self', id: 'EMP-ONBOARD-001' },
+    })
+    assert.match(created.body.setupToken, /^[A-Za-z0-9_-]{43}$/)
+    const employeeRole = await RoleAssignment.findOne({ employeeKey: 'EMP-ONBOARD-001' }).lean()
+    assert.equal(employeeRole.roleCode, 'associate')
+    assert.equal(employeeRole.grantSource, 'designation-mapping')
+    assert.deepEqual(employeeRole.scope, { type: 'self', id: 'EMP-ONBOARD-001' })
+
+    const stored = await AppUser.findOne({ employeeKey: 'EMP-ONBOARD-001' })
+      .select('+passwordHash +setupTokenHash +setupTokenExpiresAt')
+      .lean()
+    assert.equal(stored.passwordHash, undefined)
+    assert.notEqual(stored.setupTokenHash, created.body.setupToken)
+    assert.equal(stored.setupTokenHash, (await import('../src/security/session.js')).hashValue(created.body.setupToken))
+    assert.ok(stored.setupTokenExpiresAt > new Date())
+
+    const byName = await standaloneRequest('/api/admin/users?search=New%20Employee&designation=Associate&status=active', {
+      cookies: adminSession.cookies,
+    })
+    assert.equal(byName.response.status, 200)
+    assert.equal(byName.body.total, 1)
+    assert.equal(byName.body.items[0].employeeKey, 'EMP-ONBOARD-001')
+
+    const audit = await AuditLog.find({ subjectEmployeeKey: 'EMP-ONBOARD-001' }).lean()
+    assert.deepEqual(new Set(audit.map((event) => event.eventType)), new Set([
+      'employee_account_created',
+      'employee_setup_link_issued',
+      'role_granted',
+    ]))
+    assert.doesNotMatch(JSON.stringify(audit), new RegExp(created.body.setupToken))
+    assert.doesNotMatch(JSON.stringify(audit), /passwordHash|password\s*:/i)
+
+    const reissued = await standaloneRequest('/api/admin/users/EMP-ONBOARD-001/setup-link', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: {},
+    })
+    assert.equal(reissued.response.status, 200)
+    assert.notEqual(reissued.body.setupToken, created.body.setupToken)
+    assert.equal((await standaloneRequest('/api/auth/setup/verify', {
+      method: 'POST',
+      body: { token: created.body.setupToken },
+    })).response.status, 400)
+    assert.equal((await standaloneRequest('/api/auth/setup/verify', {
+      method: 'POST',
+      body: { token: reissued.body.setupToken },
+    })).response.status, 200)
+    const accountHistory = await standaloneRequest('/api/admin/users/EMP-ONBOARD-001/account-history', {
+      cookies: adminSession.cookies,
+    })
+    assert.equal(accountHistory.response.status, 200)
+    assert.ok(accountHistory.body.items.some((event) => event.eventType === 'employee_setup_link_issued'))
+
+    const associate = await createStandaloneUser({ employeeKey: 'EMP-NONADMIN-001' })
+    const associateSession = await standaloneLogin(associate.employeeKey, 'correct-horse-battery-staple')
+    const denied = await standaloneRequest('/api/admin/users', {
+      cookies: associateSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'EMP-NONADMIN-TARGET', displayName: 'Not Allowed', designation: 'Associate' },
+    })
+    assert.equal(denied.response.status, 403)
+    assert.equal(await AppUser.countDocuments({ employeeKey: 'EMP-NONADMIN-TARGET' }), 0)
+  })
+
+  it('rejects duplicate employee identifiers and does not let edits change login identity or protected fields', async () => {
+    const admin = await createStandaloneAdmin()
+    const adminSession = await standaloneLogin(admin.employeeKey, 'test-super-admin-password')
+    const created = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'EMP-EDIT-001', displayName: 'Before Edit', designation: 'Associate' },
+    })
+    assert.equal(created.response.status, 201)
+
+    const duplicate = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'emp-edit-001', displayName: 'Duplicate', designation: 'Associate' },
+    })
+    assert.equal(duplicate.response.status, 409)
+    assert.equal(await AppUser.countDocuments({ employeeKey: 'EMP-EDIT-001' }), 1)
+
+    const mismatchedDesignation = await standaloneRequest('/api/admin/users/EMP-EDIT-001', {
+      cookies: adminSession.cookies,
+      method: 'PUT',
+      body: { displayName: 'Updated Employee', designation: 'Floor Manager' },
+    })
+    assert.equal(mismatchedDesignation.response.status, 409)
+
+    const edited = await standaloneRequest('/api/admin/users/EMP-EDIT-001', {
+      cookies: adminSession.cookies,
+      method: 'PUT',
+      body: { displayName: 'Updated Employee', designation: 'Associate' },
+    })
+    assert.equal(edited.response.status, 200)
+    assert.equal(edited.body.employee.employeeKey, 'EMP-EDIT-001')
+    assert.equal(edited.body.employee.displayName, 'Updated Employee')
+    assert.equal(edited.body.employee.designation, 'Associate')
+
+    const protectedEdit = await standaloneRequest('/api/admin/users/EMP-EDIT-001', {
+      cookies: adminSession.cookies,
+      method: 'PUT',
+      body: { employeeKey: 'SUPER-ADMIN', displayName: 'Changed', designation: 'Associate', status: 'active' },
+    })
+    assert.equal(protectedEdit.response.status, 400)
+    const associate = await createStandaloneUser({ employeeKey: 'EMP-EDIT-ASSOCIATE' })
+    const associateSession = await standaloneLogin(associate.employeeKey, 'correct-horse-battery-staple')
+    const deniedEdit = await standaloneRequest('/api/admin/users/EMP-EDIT-001', {
+      cookies: associateSession.cookies,
+      method: 'PUT',
+      body: { displayName: 'Unauthorized Edit', designation: 'Associate' },
+    })
+    assert.equal(deniedEdit.response.status, 403)
+    assert.equal((await AppUser.findOne({ employeeKey: 'EMP-EDIT-001' })).displayName, 'Updated Employee')
+    assert.ok(await AuditLog.exists({ subjectEmployeeKey: 'EMP-EDIT-001', eventType: 'employee_details_updated' }))
+  })
+
+  it('sets passwords through a valid single-use setup link and then permits standalone login', async () => {
+    const admin = await createStandaloneAdmin()
+    const adminSession = await standaloneLogin(admin.employeeKey, 'test-super-admin-password')
+    const created = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'EMP-SETUP-001', displayName: 'Setup Employee', designation: 'Associate' },
+    })
+    const token = created.body.setupToken
+
+    const verified = await standaloneRequest('/api/auth/setup/verify', { method: 'POST', body: { token } })
+    assert.equal(verified.response.status, 200)
+    assert.deepEqual(verified.body, { valid: true })
+
+    const shortPassword = await standaloneRequest('/api/auth/setup/password', {
+      method: 'POST',
+      body: { token, password: 'too-short' },
+    })
+    assert.equal(shortPassword.response.status, 400)
+    assert.match(shortPassword.body.error, /12 and 1024/)
+
+    const password = 'employee-initial-password-2026'
+    const configured = await standaloneRequest('/api/auth/setup/password', {
+      method: 'POST',
+      body: { token, password },
+    })
+    assert.equal(configured.response.status, 200)
+    assert.deepEqual(configured.body, { configured: true })
+
+    const stored = await AppUser.findOne({ employeeKey: 'EMP-SETUP-001' })
+      .select('+passwordHash +setupTokenHash +setupTokenExpiresAt')
+      .lean()
+    assert.notEqual(stored.passwordHash, password)
+    assert.equal(await verifyPassword(password, stored.passwordHash), true)
+    assert.equal(stored.setupTokenHash, undefined)
+    assert.equal(stored.setupTokenExpiresAt, undefined)
+
+    const template = await createConversionTemplate('associate')
+    await ConversionOjtAssignment.create({
+      employeeKey: 'EMP-SETUP-001',
+      designation: 'associate',
+      checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const otherEmployee = await createStandaloneUser({ employeeKey: 'EMP-OTHER-001' })
+    await ConversionOjtAssignment.create({
+      employeeKey: otherEmployee.employeeKey,
+      designation: 'associate',
+      checklistTemplateId: template._id,
+      status: 'in_progress',
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+
+    const employeeSession = await standaloneLogin('EMP-SETUP-001', password)
+    assert.equal(employeeSession.response.status, 200)
+    const profile = await standaloneRequest('/api/auth/me', { cookies: employeeSession.cookies })
+    assert.equal(profile.response.status, 200)
+    assert.equal(profile.body.employeeKey, 'EMP-SETUP-001')
+    const restoredProfile = await standaloneRequest('/api/auth/me', { cookies: employeeSession.cookies })
+    assert.equal(restoredProfile.response.status, 200)
+    const access = await standaloneRequest('/api/auth/access', { cookies: employeeSession.cookies })
+    assert.equal(access.response.status, 200)
+    assert.deepEqual(access.body.roles.map(({ roleCode, scope }) => ({ roleCode, scope })), [{
+      roleCode: 'associate',
+      scope: { type: 'self', id: 'EMP-SETUP-001' },
+    }])
+    assert.ok(access.body.roles[0].permissions.includes('conversion.assignment.submit.self'))
+    assert.equal(access.body.roles[0].permissions.includes('conversion.review.store'), false)
+
+    const ownChecklist = await standaloneRequest('/api/conversion/checklists/mine', { cookies: employeeSession.cookies })
+    assert.equal(ownChecklist.response.status, 200)
+    assert.equal(ownChecklist.body.template.designation, 'associate')
+    assert.equal(ownChecklist.body.assignment.status, 'assigned')
+
+    const adminDenied = await standaloneRequest('/api/admin/users', { cookies: employeeSession.cookies })
+    assert.equal(adminDenied.response.status, 403)
+    const reviewDenied = await standaloneRequest('/api/conversion/checklists/reviews/mine', { cookies: employeeSession.cookies })
+    assert.equal(reviewDenied.response.status, 403)
+
+    const adminProfile = await standaloneRequest('/api/auth/me', { cookies: adminSession.cookies })
+    assert.equal(adminProfile.response.status, 200)
+    const adminAccess = await standaloneRequest('/api/admin/users', { cookies: adminSession.cookies })
+    assert.equal(adminAccess.response.status, 200)
+
+    const reusedVerification = await standaloneRequest('/api/auth/setup/verify', { method: 'POST', body: { token } })
+    const reusedSetup = await standaloneRequest('/api/auth/setup/password', {
+      method: 'POST',
+      body: { token, password: 'another-initial-password-2026' },
+    })
+    assert.equal(reusedVerification.response.status, 400)
+    assert.equal(reusedSetup.response.status, 400)
+    const resetLink = await standaloneRequest('/api/admin/users/EMP-SETUP-001/setup-link', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: {},
+    })
+    assert.equal(resetLink.response.status, 409)
+
+    const events = await AuditLog.find({ subjectEmployeeKey: 'EMP-SETUP-001' }).lean()
+    assert.ok(events.some((event) => event.eventType === 'employee_initial_password_configured'))
+    assert.doesNotMatch(JSON.stringify(events), new RegExp(token))
+    assert.doesNotMatch(JSON.stringify(events), new RegExp(password))
+    assert.equal(events.some((event) => Object.hasOwn(event, 'passwordHash')), false)
+  })
+
+  it('rejects employee sign-in access clearly until a legacy account receives a self-scoped role, then restores its session', async () => {
+    const admin = await createStandaloneAdmin('TEST-ROLE-REPAIR-ADMIN')
+    const adminSession = await standaloneLogin(admin.employeeKey, 'test-super-admin-password')
+    const employee = await AppUser.create({
+      employeeKey: 'EMP-LEGACY-ROLE-001',
+      identityLinks: [{ issuer: 'urn:vmart:standalone-password', subject: 'EMP-LEGACY-ROLE-001' }],
+      displayName: 'Legacy Employee',
+      designation: 'Associate',
+      passwordHash: await hashPassword('correct-horse-battery-staple'),
+      status: 'active',
+    })
+
+    const employeeSession = await standaloneLogin(employee.employeeKey, 'correct-horse-battery-staple')
+    assert.equal(employeeSession.response.status, 200)
+    const deniedProfile = await standaloneRequest('/api/auth/me', { cookies: employeeSession.cookies })
+    assert.equal(deniedProfile.response.status, 403)
+    assert.match(deniedProfile.body.error, /sign-in succeeded.*missing the access/i)
+    assert.equal(await AuthSession.countDocuments({ employeeKey: employee.employeeKey, revokedAt: null }), 1)
+
+    const grant = await standaloneRequest('/api/admin/role-assignments', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: {
+        employeeKey: employee.employeeKey,
+        roleCode: 'associate',
+        scope: { type: 'self', id: employee.employeeKey },
+        reason: 'Restore the required self-scoped employee workspace access.',
+      },
+    })
+    assert.equal(grant.response.status, 201)
+
+    const restored = await standaloneRequest('/api/auth/me', { cookies: employeeSession.cookies })
+    assert.equal(restored.response.status, 200)
+    assert.equal(restored.body.employeeKey, employee.employeeKey)
+    const access = await standaloneRequest('/api/auth/access', { cookies: employeeSession.cookies })
+    assert.equal(access.response.status, 200)
+    assert.equal(access.body.roles[0].roleCode, 'associate')
+
+    const revokeLastWorkspaceRole = await standaloneRequest(`/api/admin/role-assignments/${grant.body.assignment.id}`, {
+      cookies: adminSession.cookies,
+      method: 'DELETE',
+      body: { reason: 'Test last-workspace-role protection.' },
+    })
+    assert.equal(revokeLastWorkspaceRole.response.status, 409)
+    assert.equal(await RoleAssignment.countDocuments({
+      employeeKey: employee.employeeKey,
+      roleCode: 'associate',
+      status: 'active',
+    }), 1)
+
+    const adminProfile = await standaloneRequest('/api/auth/me', { cookies: adminSession.cookies })
+    assert.equal(adminProfile.response.status, 200)
+    const adminApi = await standaloneRequest('/api/admin/users', { cookies: adminSession.cookies })
+    assert.equal(adminApi.response.status, 200)
+  })
+
+  it('assigns Floor Managers only self-scoped workspace access, not reviewer permissions', async () => {
+    const admin = await createStandaloneAdmin('TEST-FM-ONBOARD-ADMIN')
+    const adminSession = await standaloneLogin(admin.employeeKey, 'test-super-admin-password')
+    const created = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'EMP-FM-ONBOARD-001', displayName: 'Floor Manager Employee', designation: 'Floor Manager' },
+    })
+    assert.equal(created.response.status, 201)
+    assert.equal(created.body.employee.designation, 'Floor Manager')
+    assert.equal(created.body.roleAssignment.roleCode, 'floor-manager')
+    assert.deepEqual(created.body.roleAssignment.scope, { type: 'self', id: 'EMP-FM-ONBOARD-001' })
+
+    const token = created.body.setupToken
+    const configured = await standaloneRequest('/api/auth/setup/password', {
+      method: 'POST',
+      body: { token, password: 'floor-manager-initial-password-2026' },
+    })
+    assert.equal(configured.response.status, 200)
+    const template = await createConversionTemplate('floor_manager')
+    await ConversionOjtAssignment.create({
+      employeeKey: 'EMP-FM-ONBOARD-001',
+      designation: 'floor_manager',
+      checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+
+    const employeeSession = await standaloneLogin('EMP-FM-ONBOARD-001', 'floor-manager-initial-password-2026')
+    assert.equal(employeeSession.response.status, 200)
+    const access = await standaloneRequest('/api/auth/access', { cookies: employeeSession.cookies })
+    assert.equal(access.response.status, 200)
+    assert.equal(access.body.roles[0].roleCode, 'floor-manager')
+    assert.deepEqual(access.body.roles[0].scope, { type: 'self', id: 'EMP-FM-ONBOARD-001' })
+    assert.equal(access.body.roles[0].permissions.includes('conversion.review.store'), false)
+    assert.equal(access.body.roles[0].permissions.includes('scope.read.store'), false)
+    const checklist = await standaloneRequest('/api/conversion/checklists/mine', { cookies: employeeSession.cookies })
+    assert.equal(checklist.response.status, 200)
+    assert.equal(checklist.body.template.designation, 'floor_manager')
+    const reviews = await standaloneRequest('/api/conversion/checklists/reviews/mine', { cookies: employeeSession.cookies })
+    assert.equal(reviews.response.status, 403)
+  })
+
+  it('rejects expired and invalid setup links without creating or changing an account password', async () => {
+    const admin = await createStandaloneAdmin()
+    const adminSession = await standaloneLogin(admin.employeeKey, 'test-super-admin-password')
+    const created = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'EMP-EXPIRED-001', displayName: 'Expired Link User', designation: 'Associate' },
+    })
+    await AppUser.updateOne(
+      { employeeKey: 'EMP-EXPIRED-001' },
+      { $set: { setupTokenExpiresAt: new Date(Date.now() - 1000) } },
+    )
+    const expired = await standaloneRequest('/api/auth/setup/verify', {
+      method: 'POST',
+      body: { token: created.body.setupToken },
+    })
+    const expiredPassword = await standaloneRequest('/api/auth/setup/password', {
+      method: 'POST',
+      body: { token: created.body.setupToken, password: 'employee-initial-password-2026' },
+    })
+    assert.equal(expired.response.status, 400)
+    assert.equal(expiredPassword.response.status, 400)
+    assert.equal(await AppUser.findOne({ employeeKey: 'EMP-EXPIRED-001' }).select('+passwordHash').then((user) => user.passwordHash), undefined)
+
+    const invalid = await standaloneRequest('/api/auth/setup/verify', {
+      method: 'POST',
+      body: { token: 'A'.repeat(43) },
+    })
+    assert.equal(invalid.response.status, 400)
+    assert.match(invalid.body.error, /invalid, expired, or already used/i)
+
+    const untrustedOrigin = await fetch(`${standaloneBaseUrl}/api/auth/setup/verify`, {
+      method: 'POST',
+      headers: { origin: 'https://untrusted.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ token: created.body.setupToken }),
+    })
+    assert.equal(untrustedOrigin.status, 403)
+  })
+
+  it('rate limits setup-link verification attempts', async () => {
+    const admin = await createStandaloneAdmin()
+    const adminSession = await standaloneLogin(admin.employeeKey, 'test-super-admin-password')
+    const created = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'EMP-RATE-001', displayName: 'Rate Limited User', designation: 'Associate' },
+    })
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const verified = await standaloneRequest('/api/auth/setup/verify', {
+        method: 'POST',
+        body: { token: created.body.setupToken },
+      })
+      assert.equal(verified.response.status, 200)
+    }
+    const limited = await standaloneRequest('/api/auth/setup/verify', {
+      method: 'POST',
+      body: { token: created.body.setupToken },
+    })
+    assert.equal(limited.response.status, 429)
+  })
+
+  it('deactivates accounts, invalidates sessions, blocks login, and protects self and Super Admin accounts', async () => {
+    const admin = await createStandaloneAdmin()
+    const adminSession = await standaloneLogin(admin.employeeKey, 'test-super-admin-password')
+    const employee = await createStandaloneUser({ employeeKey: 'EMP-DISABLE-001' })
+    const employeeSession = await standaloneLogin(employee.employeeKey, 'correct-horse-battery-staple')
+    assert.equal(employeeSession.response.status, 200)
+
+    const deactivated = await standaloneRequest('/api/admin/users/EMP-DISABLE-001/status', {
+      cookies: adminSession.cookies,
+      method: 'PUT',
+      body: { status: 'disabled' },
+    })
+    assert.equal(deactivated.response.status, 200)
+    assert.equal(deactivated.body.employee.status, 'disabled')
+    assert.equal(deactivated.body.sessionsInvalidated, true)
+    assert.ok((await AuthSession.findOne({ employeeKey: employee.employeeKey })).revokedAt)
+    assert.equal((await standaloneLogin(employee.employeeKey, 'correct-horse-battery-staple')).response.status, 401)
+    assert.equal((await standaloneRequest('/api/auth/me', { cookies: employeeSession.cookies })).response.status, 401)
+
+    const activated = await standaloneRequest('/api/admin/users/EMP-DISABLE-001/status', {
+      cookies: adminSession.cookies,
+      method: 'PUT',
+      body: { status: 'active' },
+    })
+    assert.equal(activated.response.status, 200)
+    assert.equal(activated.body.employee.status, 'active')
+    assert.ok(await AuditLog.exists({ subjectEmployeeKey: employee.employeeKey, eventType: 'employee_account_deactivated' }))
+    assert.ok(await AuditLog.exists({ subjectEmployeeKey: employee.employeeKey, eventType: 'employee_account_activated' }))
+
+    const selfDeactivation = await standaloneRequest(`/api/admin/users/${admin.employeeKey}/status`, {
+      cookies: adminSession.cookies,
+      method: 'PUT',
+      body: { status: 'disabled' },
+    })
+    assert.equal(selfDeactivation.response.status, 409)
+    const otherAdmin = await createStandaloneAdmin('TEST-ADMIN-002')
+    const protectedAdmin = await standaloneRequest(`/api/admin/users/${admin.employeeKey}/status`, {
+      cookies: (await standaloneLogin(otherAdmin.employeeKey, 'test-super-admin-password')).cookies,
+      method: 'PUT',
+      body: { status: 'disabled' },
+    })
+    assert.equal(protectedAdmin.response.status, 409)
+    assert.equal((await AppUser.findOne({ employeeKey: admin.employeeKey })).status, 'active')
+
+    const pending = await standaloneRequest('/api/admin/users', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: 'EMP-PENDING-DISABLE', displayName: 'Pending Setup', designation: 'Associate' },
+    })
+    const pendingDeactivation = await standaloneRequest('/api/admin/users/EMP-PENDING-DISABLE/status', {
+      cookies: adminSession.cookies,
+      method: 'PUT',
+      body: { status: 'disabled' },
+    })
+    assert.equal(pendingDeactivation.response.status, 200)
+    const revokedSetupLink = await standaloneRequest('/api/auth/setup/verify', {
+      method: 'POST',
+      body: { token: pending.body.setupToken },
+    })
+    assert.equal(revokedSetupLink.response.status, 400)
+  })
+
+  it('initializes OJT checklists and rules idempotently without overwriting administrator edits', async () => {
+    const initializedAt = new Date('2026-01-01T00:00:00.000Z')
+    const first = await initializeOjtConfiguration({ now: initializedAt })
+    assert.deepEqual(first.checklists.created.sort(), ['conversion-associate-v1', 'conversion-floor-manager-v1'])
+    assert.deepEqual(first.rules.created.sort(), ['conversion-associate', 'conversion-floor-manager'])
+
+    await ConversionOjtRuleTemplate.updateOne(
+      { ruleCode: 'conversion-associate', version: 1 },
+      { $set: { active: false, assignmentDurationValue: 9, updatedBy: 'TEST-ADMIN' } },
+    )
+    const second = await initializeOjtConfiguration({ now: new Date('2026-02-01T00:00:00.000Z') })
+    assert.deepEqual(second.checklists.alreadyExisting.sort(), ['conversion-associate-v1', 'conversion-floor-manager-v1'])
+    assert.deepEqual(second.rules.alreadyExisting.sort(), ['conversion-associate', 'conversion-floor-manager'])
+    assert.equal(await ConversionChecklistTemplate.countDocuments({}), 2)
+    assert.equal(await ConversionOjtRuleTemplate.countDocuments({}), 2)
+
+    const editedRule = await ConversionOjtRuleTemplate.findOne({ ruleCode: 'conversion-associate' }).lean()
+    assert.equal(editedRule.active, false)
+    assert.equal(editedRule.assignmentDurationValue, 9)
+  })
+
+  it('calculates calendar deadlines and month-end refresher dates without fixed-day approximations', () => {
+    assert.equal(addCalendarDays(new Date('2026-01-09T12:00:00.000Z'), 7).toISOString(), '2026-01-16T12:00:00.000Z')
+    assert.equal(addCalendarMonths(new Date('2025-01-31T12:00:00.000Z'), 3).toISOString(), '2025-04-30T12:00:00.000Z')
+    assert.equal(addCalendarMonths(new Date('2024-11-30T12:00:00.000Z'), 3).toISOString(), '2025-02-28T12:00:00.000Z')
+  })
+
+  it('assigns the rule-selected checklist, exposes own workspace data, and prevents duplicate or cross-employee access', async () => {
+    await initializeOjtConfiguration()
+    const admin = await createStandaloneAdmin()
+    const adminSession = await standaloneLogin(admin.employeeKey, 'test-super-admin-password')
+    const employee = await createStandaloneUser({ employeeKey: 'EMP-OJT-ASSOC-001' })
+
+    const created = await standaloneRequest('/api/admin/ojt/assignments', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: employee.employeeKey, assignmentType: 'initial' },
+    })
+    assert.equal(created.response.status, 201)
+    assert.equal(created.body.assignment.designation, 'associate')
+    assert.equal(created.body.assignment.assignmentType, 'initial')
+    assert.equal(new Date(created.body.assignment.dueAt).getTime() - new Date(created.body.assignment.assignedAt).getTime(), 7 * 86400000)
+    assert.ok(created.body.assignment.checklist.title)
+    assert.ok(await AuditLog.exists({ subjectEmployeeKey: employee.employeeKey, eventType: 'ojt_assignment_created' }))
+    assert.ok(await EmployeeNotification.exists({ employeeKey: employee.employeeKey, type: 'ojt_assigned' }))
+
+    const employeeSession = await standaloneLogin(employee.employeeKey, 'correct-horse-battery-staple')
+    const dashboard = await standaloneRequest('/api/conversion/workspace/dashboard', { cookies: employeeSession.cookies })
+    assert.equal(dashboard.response.status, 200)
+    assert.equal(dashboard.body.currentAssignment.status, 'assigned')
+    assert.equal(dashboard.body.currentAssignment.completionPercentage, 0)
+    assert.equal(dashboard.body.pendingAssignments, 1)
+
+    const checklist = await standaloneRequest('/api/conversion/checklists/mine', { cookies: employeeSession.cookies })
+    assert.equal(checklist.response.status, 200)
+    assert.equal(checklist.body.template.code, 'conversion-associate-v1')
+    assert.equal(checklist.body.template.sections[0].items.length, 5)
+
+    await ConversionChecklistTemplate.updateOne(
+      { code: 'conversion-associate-v1' },
+      { $set: { 'sections.0.items.0.wording': 'Changed master template wording.' } },
+    )
+    const immutableChecklist = await standaloneRequest('/api/conversion/checklists/mine', { cookies: employeeSession.cookies })
+    assert.equal(immutableChecklist.body.template.sections[0].items[0].wording, 'Always be in best of grooming. (Uniform-1, Presentable-2, Hygiene-2)')
+
+    const history = await standaloneRequest('/api/conversion/workspace/history', { cookies: employeeSession.cookies })
+    assert.equal(history.response.status, 200)
+    assert.equal(history.body.assignments.length, 1)
+    assert.equal(history.body.assignments[0].id, created.body.assignment.id)
+
+    const notifications = await standaloneRequest('/api/conversion/workspace/notifications', { cookies: employeeSession.cookies })
+    assert.equal(notifications.response.status, 200)
+    assert.equal(notifications.body.unreadCount, 1)
+    assert.equal(notifications.body.notifications[0].type, 'ojt_assigned')
+    const markedRead = await standaloneRequest(`/api/conversion/workspace/notifications/${notifications.body.notifications[0]._id}/read`, {
+      cookies: employeeSession.cookies,
+      method: 'PUT',
+      body: {},
+    })
+    assert.equal(markedRead.response.status, 200)
+
+    await EmployeeNotification.insertMany(Array.from({ length: 25 }, (_, index) => ({
+      employeeKey: employee.employeeKey,
+      eventKey: `pagination-test:${index}`,
+      type: 'ojt_assigned',
+      title: `Assignment notification ${index + 1}`,
+      message: 'Test notification.',
+    })))
+    const notificationsPageTwo = await standaloneRequest('/api/conversion/workspace/notifications?page=2', {
+      cookies: employeeSession.cookies,
+    })
+    assert.equal(notificationsPageTwo.response.status, 200)
+    assert.equal(notificationsPageTwo.body.page, 2)
+    assert.equal(notificationsPageTwo.body.total, 26)
+    assert.equal(notificationsPageTwo.body.totalPages, 2)
+    assert.equal(notificationsPageTwo.body.notifications.length, 1)
+
+    const duplicate = await standaloneRequest('/api/admin/ojt/assignments', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: employee.employeeKey, assignmentType: 'initial' },
+    })
+    assert.equal(duplicate.response.status, 409)
+
+    const massAssignmentAttempt = await standaloneRequest('/api/admin/ojt/assignments', {
+      cookies: adminSession.cookies,
+      method: 'POST',
+      body: { employeeKey: employee.employeeKey, designation: 'floor_manager', checklistTemplateId: '000000000000000000000000', dueAt: '2026-01-01' },
+    })
+    assert.equal(massAssignmentAttempt.response.status, 400)
+
+    const forbiddenAdminView = await standaloneRequest('/api/admin/ojt/rules', { cookies: employeeSession.cookies })
+    assert.equal(forbiddenAdminView.response.status, 403)
+
+    const otherEmployee = await createStandaloneUser({ employeeKey: 'EMP-OJT-OTHER-001' })
+    const otherAssignment = await createOjtAssignment({
+      employeeKey: otherEmployee.employeeKey,
+      actorEmployeeKey: admin.employeeKey,
+    })
+    const otherSession = await standaloneLogin(otherEmployee.employeeKey, 'correct-horse-battery-staple')
+    const otherHistory = await standaloneRequest('/api/conversion/workspace/history', { cookies: otherSession.cookies })
+    assert.equal(otherHistory.body.assignments.length, 1)
+    assert.equal(otherHistory.body.assignments[0].id, otherAssignment._id.toString())
+    assert.notEqual(otherHistory.body.assignments[0].id, created.body.assignment.id)
+    const crossEmployeeRead = await standaloneRequest(`/api/conversion/workspace/notifications/${notifications.body.notifications[0]._id}/read`, {
+      cookies: otherSession.cookies,
+      method: 'PUT',
+      body: {},
+    })
+    assert.equal(crossEmployeeRead.response.status, 404)
+  })
+
+  it('maps Floor Managers only to the Floor Manager rule and rejects unsupported employee designations', async () => {
+    await initializeOjtConfiguration()
+    const floorManager = await createStandaloneUser({ employeeKey: 'EMP-OJT-FM-001' })
+    await AppUser.updateOne({ employeeKey: floorManager.employeeKey }, { $set: { designation: 'Floor Manager' } })
+    const assignment = await createOjtAssignment({
+      employeeKey: floorManager.employeeKey,
+      actorEmployeeKey: 'TEST-ADMIN',
+      now: new Date(),
+    })
+    assert.equal(assignment.designation, 'floor_manager')
+    assert.equal(assignment.checklistSnapshot.code, 'conversion-floor-manager-v1')
+
+    const unsupported = await createStandaloneUser({ employeeKey: 'EMP-OJT-UNSUPPORTED-001' })
+    await AppUser.updateOne({ employeeKey: unsupported.employeeKey }, { $set: { designation: 'Store Manager' } })
+    await assert.rejects(
+      createOjtAssignment({ employeeKey: unsupported.employeeKey, actorEmployeeKey: 'TEST-ADMIN' }),
+      (error) => error.code === 'unsupported_designation',
+    )
+  })
+
+  it('creates one refresher only after the successful approval interval and retains the prior cycle', async () => {
+    const initializedAt = new Date('2025-01-01T00:00:00.000Z')
+    await initializeOjtConfiguration({ now: initializedAt })
+    const employee = await createStandaloneUser({ employeeKey: 'EMP-OJT-REFRESH-001' })
+    const assignedAt = new Date('2025-01-31T12:00:00.000Z')
+    const initial = await createOjtAssignment({
+      employeeKey: employee.employeeKey,
+      actorEmployeeKey: 'TEST-ADMIN',
+      now: assignedAt,
+    })
+    const approvedAt = new Date('2025-01-31T15:00:00.000Z')
+    const eligibleAt = addCalendarMonths(approvedAt, 3)
+    const checklistItems = [
+      ...initial.checklistSnapshot.sections.flatMap((section) => section.items),
+      ...initial.checklistSnapshot.items,
+    ]
+    const maxMarks = checklistItems.length * 2
+    await ConversionOjtAssignment.updateOne({ _id: initial._id }, {
+      $set: {
+        status: 'completed',
+        completedAt: approvedAt,
+        nextRefresherEligibleAt: eligibleAt,
+        submissionHistory: [{
+          attemptNumber: 1,
+          checklistTemplateId: initial.checklistTemplateId,
+          templateVersion: initial.checklistSnapshot.version,
+          responseSnapshot: checklistItems.map((item) => ({ itemKey: item.itemKey, rating: 'Always', remarks: '' })),
+          status: 'approved',
+          submittedAt: approvedAt,
+          reviews: [],
+          reviewChain: [],
+          assessmentResult: { totalMarks: maxMarks, maxMarks, percentage: 100, outcome: 'Pass', calculatedAt: approvedAt },
+        }],
+      },
+    }, { runValidators: true })
+
+    const beforeEligible = await processDueRefreshers({ now: new Date(eligibleAt.getTime() - 1) })
+    assert.equal(beforeEligible.created.length, 0)
+    const atEligible = await processDueRefreshers({ now: eligibleAt })
+    assert.equal(atEligible.created.length, 1)
+    assert.equal(atEligible.created[0].assignmentType, 'refresher')
+    assert.equal(atEligible.created[0].previousAssignmentId.toString(), initial._id.toString())
+    assert.equal(atEligible.created[0].cycleId, `refresher:${initial._id.toString()}`)
+    assert.equal(atEligible.created[0].dueAt.getTime() - eligibleAt.getTime(), 7 * 86400000)
+
+    const repeated = await processDueRefreshers({ now: eligibleAt })
+    assert.equal(repeated.created.length, 0)
+    assert.equal(await ConversionOjtAssignment.countDocuments({ employeeKey: employee.employeeKey }), 2)
+  })
+
+  it('creates idempotent due reminders only for the employee who owns each assignment', async () => {
+    await initializeOjtConfiguration()
+    const employee = await createStandaloneUser({ employeeKey: 'EMP-OJT-REMINDER-001' })
+    const assignment = await createOjtAssignment({
+      employeeKey: employee.employeeKey,
+      actorEmployeeKey: 'TEST-ADMIN',
+      now: new Date(),
+    })
+    const reminderRun = await processDueAssignmentNotifications({ now: new Date(assignment.dueAt.getTime() - 60 * 60 * 1000) })
+    assert.equal(reminderRun.length, 1)
+    await processDueAssignmentNotifications({ now: new Date(assignment.dueAt.getTime() - 30 * 60 * 1000) })
+    assert.equal(await EmployeeNotification.countDocuments({ employeeKey: employee.employeeKey, type: 'due_soon' }), 1)
   })
 })

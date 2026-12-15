@@ -26,6 +26,8 @@ const checklistTemplateSchema = new mongoose.Schema({
   designation: { type: String, required: true, enum: ['associate', 'floor_manager'] },
   version: { type: Number, required: true, min: 1 },
   status: { type: String, required: true, enum: ['draft', 'published', 'retired'], default: 'draft' },
+  effectiveFrom: { type: Date, default: null },
+  effectiveTo: { type: Date, default: null },
   title: { type: String, required: true, trim: true },
   sourceSheet: { type: String, required: true, trim: true },
   sourceColumns: { type: [String], default: [] },
@@ -37,6 +39,8 @@ const checklistTemplateSchema = new mongoose.Schema({
   passThresholdPercentage: { type: Number, required: true, enum: [80], default: 80 },
   marksVisibleToLearner: { type: Boolean, required: true, default: false },
   scoredObservationCountConfirmed: { type: Boolean, required: true, default: false },
+  createdBy: { type: String, default: null, trim: true },
+  updatedBy: { type: String, default: null, trim: true },
 }, { timestamps: true, strict: 'throw' })
 
 checklistTemplateSchema.index({ designation: 1, version: 1 }, { unique: true })

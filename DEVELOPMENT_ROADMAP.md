@@ -6,17 +6,25 @@
 **Working approach:** One small, verifiable task at a time\
 **Primary goal:** Deliver a secure, usable first production release as
 soon as realistically possible, without unnecessary complexity.\
-**Last roadmap update:** Stage 1 Task 1.3B local Super Admin transition mechanism
+**Last roadmap update:** Stage 1 Task 1.5 — rule-driven OJT assignments and employee workspace
 
 **Standalone release revision:** The first deployment will use
 Super-Admin-managed employee records and manual OJT assignments in
 MongoDB. A standalone password-authentication foundation is implemented;
 role administration now uses standalone-compatible atomic document
-updates. Employee management, manual assignment, real reviewer mapping
-and production deployment remain incomplete. PeopleStrong SSO and
-ClickHouse synchronization are deferred until after the standalone
-release. The application must not use development mock identities in
-production.
+updates. The Super Admin console provides real assignment status
+aggregates, role controls, audit history, and filtered result exports.
+Employee account creation, editing, activation/deactivation and
+one-time initial-password setup are implemented and automated-test
+verified; browser acceptance remains. Rule-driven manual assignments,
+cycle snapshots, due dates, employee history and notifications are
+implemented and automated-test verified. The two OJT rules are now
+initialized in the approved local development database; the existing-
+assignment migration, recurring job configuration, real reviewer
+mapping and production deployment remain outstanding.
+PeopleStrong SSO and ClickHouse synchronization are deferred until
+after the standalone release. The application must not use development
+mock identities in production.
 
 ------------------------------------------------------------------------
 
@@ -508,29 +516,35 @@ attempt and review remains auditable.
 
 ## Stage 7 --- Assignment and operational administration
 
-**Priority:** High for initial release; exact scope to confirm
+**Priority:** High for initial release
 
--   [~] 7.1 Confirm who creates and manages assignments.
-    Super Admin is the intended owner; the standalone employee/assignment
-    administration implementation is not yet present.
--   [ ] 7.2 Verify or implement an authorized assignment list for
-    operational admins.
--   [ ] 7.3 Support assignment to the correct employee and checklist
-    template.
--   [ ] 7.4 Prevent duplicate active assignments where the business rule
-    requires it.
--   [ ] 7.5 Display assignment status: not started, in progress,
-    submitted, returned, approved, or other approved states.
--   [ ] 7.6 Support due dates / reissue only if confirmed as required.
--   [ ] 7.7 Record who assigned, changed or reissued an assignment and
-    when.
--   [ ] 7.8 Provide a simple operational view of pending, overdue and
-    completed work if required.
--   [ ] 7.9 Verify admin actions are permission-protected and auditable.
+-   [x] 7.1 Confirm assignment ownership: Super Admin creates and
+    monitors assignments; this does not grant reviewer authority.
+-   [x] 7.2 Provide a Super-Admin-protected, paginated assignment list
+    with employee search, designation/status filters and assigned/due
+    dates in the results.
+-   [x] 7.3 Assign an active employee to the checklist selected by the
+    active rule and the employee's saved designation.
+-   [x] 7.4 Prevent duplicate initial assignments and duplicate refresher
+    cycles; preserve earlier completed cycles.
+-   [x] 7.5 Display assignment status, result, cycle and refresher
+    eligibility in the employee and admin workspaces.
+-   [x] 7.6 Apply the seven-calendar-day due date and the configured
+    three-calendar-month refresher interval.
+-   [~] 7.7 Record assignment actor and audit assignment creation.
+    Change/reissue actions and their history are not implemented because
+    no approved reissue policy exists.
+-   [x] 7.8 Display pending, overdue and completed assignment states;
+    create employee due-soon and overdue notifications through scheduled
+    processing.
+-   [x] 7.9 Protect administrative endpoints with Super Admin
+    authorization, CSRF on mutations, and audit assignment/rule changes.
 
-**Acceptance criteria:** Authorized operations users can manage the
-agreed first-release assignments without direct database editing.
-Unneeded bulk-management features are deferred.
+**Acceptance criteria:** Authorized Super Admins can create and monitor
+the agreed first-release assignments without direct database editing.
+Configuration initialization, the existing-assignment cycle-index
+migration and recurring job deployment still require explicit operator
+action. Unneeded bulk-management and reissue features are deferred.
 
 ### Stage 7A --- Standalone authentication foundation (Stage 1 Task 1.2)
 
@@ -614,15 +628,19 @@ until authoritative scope verification is configured.
 -   [x] Test target validation, separate login/account creation,
     duplicate/unknown-admin rejection, history preservation and retry
     after interruption using only the isolated authentication test DB.
--   [ ] Execute the transition against the local application database
-    only after the user approves, confirms a restorable backup, and
-    completes the local configuration steps below.
+-   [~] Execute the transition against the local application database
+    only after approval and a restorable backup; the operator now reports
+    successful account creation, but this follow-up did not inspect the
+    database or verify login.
 
 **Status:** The transition mechanism is implemented and verified; the
-real local account has **not** been created. The command does not prove a
-V-Mart employment identity and is not production provisioning.
+operator subsequently reported creating the separate local account. Its
+database state and login were not verified in this follow-up. The command
+does not prove a V-Mart employment identity and is not production
+provisioning.
 
-**Local steps, to be done later by the operator:**
+**Local steps pending at the Task 1.3B handoff; see Task 1.3E for the
+later status:**
 
 1. Make and verify a restorable backup of `vmart_digital_ojt` using the
    approved local/IT MongoDB backup procedure. Do not continue without a
@@ -656,6 +674,49 @@ assignment or history by hand. If the command reports a conflict or the
 credentials are unavailable, stop and get developer/DBA help. There is
 no automatic rollback; use the pre-run backup only through the approved
 restore procedure and account for any writes made after that backup.
+
+### Task 1.3E --- Local standalone login CORS process verification
+
+-   [x] Confirm the local configuration has
+    `FRONTEND_ORIGIN=http://127.0.0.1:5178`,
+    `STANDALONE_AUTH_ENABLED=true`, and `MOCK_AUTH_ENABLED=true`.
+-   [x] Identify the previous listener as the backend launched from this
+    project's `backend` directory. It started before `.env` was updated;
+    its CORS behavior matched the old development fallback origin
+    `http://127.0.0.1:5173`.
+-   [x] Verify a credential-free `OPTIONS` preflight to
+    `http://127.0.0.1:3000/api/auth/login` from origin
+    `http://127.0.0.1:5178` returns HTTP 204 and the matching
+    `Access-Control-Allow-Origin` header from the current backend.
+-   [x] Keep mock authentication enabled; do not submit credentials or
+    change application records.
+-   [x] Restore the frontend listener on port 5178 and verify its HTTP
+    response and standalone-auth configuration.
+
+**Status:** The CORS issue is verified fixed on the current backend. The
+previous listener exited during diagnosis; a new Node backend started
+from this project's `backend` directory and the preflight succeeded. No
+process was stopped or started by the CORS diagnostic. The frontend
+server was subsequently restored in Task 1.3F; standalone login remains
+unverified.
+
+### Task 1.3F --- Restore and verify the frontend development server
+
+-   [x] Inspect ports 5173, 5178 and 3000; identify the existing Vite
+    process as belonging to this project's `frontend` directory.
+-   [x] Replace only the stale Vite process on port 5173, which had
+    started before the current `frontend/.env.local`; leave the backend
+    and unrelated processes running.
+-   [x] Start the existing `npm run dev` script from `frontend` with
+    `--port 5178`; verify the page returns HTTP 200.
+-   [x] Confirm `VITE_AUTH_MODE=standalone` and that the backend still
+    returns HTTP 204 with the matching CORS origin.
+-   [x] Do not attempt login or change authentication settings.
+
+**Status:** Frontend Vite is responding on port 5178 (PID 25940 during
+verification). The backend remains active on port 3000 (PID 11372 during
+verification). No source files, environment settings or database records
+were changed. Standalone login has not been attempted.
 
 ## Stage 8 --- PeopleStrong identity and ClickHouse verification
 
@@ -912,8 +973,8 @@ Update this section after each verified task.
 
   Scoring and Pass/Fail   \[x\]                   Server logic and
                                                   fail-safe fixture guard
-                                                  verified; 76 backend tests
-                                                  pass
+                                                  verified; current backend
+                                                  suite passes 101/101
 
   Standalone role         \[x\]                   Atomic single-document
   administration                                  grant/revoke/permission
@@ -923,8 +984,10 @@ Update this section after each verified task.
                                                   separate follow-up writes
 
   Assessment history      \[~\]                   Embedded and legacy
-                                                  storage verified; unified
-                                                  UI/history access incomplete
+                                                  storage verified; employee
+                                                  history UI is paginated;
+                                                  consolidated reporting
+                                                  remains incomplete
 
   Reviewer workflow       \[~\]                   Development L1/L2
                                                   implemented; real hierarchy
@@ -934,9 +997,12 @@ Update this section after each verified task.
                                                   and attempt history
                                                   implemented
 
-  Assignment              \[~\]                   Development fixture
-  administration                                  assignments exist; no
-                                                  production administration
+  Assignment              \[~\]                   Rule-driven assignment
+  administration                                  and monitoring implemented;
+                                                  local configuration,
+                                                  cycle-index migration,
+                                                  scheduled processing and
+                                                  production hierarchy remain
 
   ClickHouse employee     \[\~\]                  Lookup foundation and
   verification                                    mocked tests; live
@@ -958,20 +1024,356 @@ Update this section after each verified task.
 
   Standalone Super Admin  \[~\]                   Transition script and
   and account management                          isolated tests pass; the
-                                                  real local account is not
-                                                  yet created; employee
-                                                  management/manual assignment
-                                                  remain
+                                                  operator reports the
+                                                  local account created and
+                                                  login works; this task did
+                                                  not re-test it. Dashboard,
+                                                  role controls, audit,
+                                                  reports, employee
+                                                  onboarding, assignment
+                                                  management and monitoring
+                                                  are implemented; browser
+                                                  acceptance remains
 
   Production              \[!\]                   Hosting, MongoDB,
   infrastructure                                  DNS/HTTPS and sign-off
                                                   decisions required
 
   Production deployment   \[~\]                   Standalone authentication
-                                                  implemented; employee
-                                                  accounts/assignment and
-                                                  hosting setup remain
+                                                  and employee onboarding
+                                                  implemented; local OJT
+                                                  initialization, production
+                                                  scheduling and hosting
+                                                  setup remain
   -----------------------------------------------------------------------
+
+## Stage 1 Task 1.4 — Super Admin administration interface (partial)
+
+**Status:** Partially implemented. This does not complete the full
+Super Admin administration scope.
+
+- [x] Inspect existing routes, role controls, OJT flows, models, reports,
+  authentication design and navigation before changing code.
+- [x] Add permission-protected, real dashboard aggregates for active
+  application accounts, assignment states, review levels and latest
+  approved Pass/Fail outcomes; support the existing Associate/Floor
+  Manager designation filter.
+- [x] Keep "active application accounts" distinct from an authoritative
+  employee count. Show the employee count as unavailable because no
+  authoritative employee directory is configured.
+- [x] At the original dashboard slice, keep overdue counts unavailable
+  rather than showing a guessed zero. Stage 1.5 now stores due dates and
+  exposes computed overdue assignment status in the OJT monitor.
+- [x] Expose current role assignments through a safe, permission-protected
+  projection; connect the existing audited self-scope grant/revoke and
+  L&D permission APIs to the interface. Preserve Super Admin grant and
+  revoke protections and CSRF checks.
+- [x] Add paginated audit-history viewing, and add filters plus CSV
+  download for existing organisation Pass/Fail report records.
+- [x] Hide existing navigation entries that led only to generic
+  placeholders. Stage 1.5 subsequently added the implemented OJT
+  Configuration & Assignments page.
+- [x] Implement employee application-account creation, permitted profile
+  editing, activation/deactivation and secure initial-password setup
+  (Stage 1 Task 1.4A).
+- [x] Implement rule-driven manual OJT assignment creation, stored due
+  dates, cycle snapshots, and Super Admin assignment monitoring without
+  granting reviewer authority (Stage 1 Task 1.5).
+- [~] Implement assignment correction/reissue history and read-only
+  reviewer decision details. Reissue policy and authoritative reviewer
+  mapping are not approved or implemented.
+- [~] Provide employee-wise assignment/status and overdue visibility.
+  Store-wise reporting and production-hierarchy filters remain blocked
+  on authoritative store and reviewer mapping.
+
+**Audit evidence and limitations:** `AppUser` contains application
+identity, display name, designation and active/disabled status; it has no
+store or reporting-manager fields, and the employee key is also the
+standalone login name. Employee onboarding uses only those existing
+identity fields. The model stores optional setup-token hash and expiry
+fields; existing accounts without them remain valid. Stage 1.5 adds
+MongoDB rule and employee-notification collections and extends assignment
+records with due dates, cycle IDs, immutable rule/checklist snapshots and
+refresher metadata. Existing installations may retain the prior unique
+employee-key index and require the separately confirmed cycle-index
+migration before multiple cycles can be stored. No transaction or
+replica-set requirement was introduced. The current review-routing
+foundation uses synthetic development hierarchy, not verified production
+manager mapping; store-wise reporting and reviewer selection remain
+unavailable.
+
+**Verification:** See Stage 1 Task 1.4A below for the employee
+management and onboarding test results. The earlier Stage 1.4 console
+slice passed backend checks/tests and frontend tests/build. Full
+frontend lint has pre-existing effect-pattern errors in unchanged
+`ChecklistMaster.jsx`, `ConversionApprovals.jsx`,
+`ConversionDashboard.jsx`, and `MyConversionOjt.jsx`, plus two warnings
+in `MyConversionOjt.jsx`. No browser Super Admin login or
+application-database inspection was performed for the earlier console
+slice.
+
+## Stage 1 Task 1.4A — Employee Management and secure onboarding
+
+**Status:** Implemented and automated-test verified. Manual browser
+acceptance and approved out-of-band link delivery remain operator tasks.
+
+- [x] Add a searchable, paginated account table with employee identifier
+  (also the login name), employee name, designation, status and creation
+  date; support designation and status filters.
+- [x] Add Super-Admin-protected employee account creation, detail viewing,
+  permitted profile editing, activation/deactivation, and paginated
+  account history.
+- [x] Issue 256-bit random, one-use setup tokens; store only their
+  SHA-256 hash and 24-hour expiry; allow replacement links only before a
+  password is configured.
+- [x] Add trusted-origin, rate-limited token verification and password
+  setup using the existing scrypt password policy; atomically consume
+  tokens and prevent reuse or expired-token setup.
+- [x] Invalidate active sessions and increment authorization versions on
+  status changes. Prevent self-deactivation and protect every active
+  Super Admin account from this interface.
+- [x] Audit account creation, profile changes, link issuance, password
+  setup and status changes without recording password or token values.
+- [x] Assign the verified self-scoped workspace role for Associate and
+  Floor Manager accounts during onboarding. No reviewer authority or
+  organisational scope is added; unsupported designations are rejected.
+- [x] Keep PeopleStrong, email/SMS delivery, employee code validation,
+  store/location and manager relationships out of scope until approved
+  sources and rules are supplied.
+
+**Compatibility:** The `app_users` collection receives two optional
+fields (`setupTokenHash`, `setupTokenExpiresAt`) and a sparse unique
+index on the token hash. Existing records remain readable without a
+backfill. No account data was changed in the application database; tests
+used the isolated `vmart_digital_ojt_auth_test` standalone database.
+Deployment must confirm the new index is present before onboarding is
+opened to users.
+
+**Verification:** Backend `npm run check` passed. Backend tests passed
+**84/84**. Frontend tests passed **4/4**. ESLint passed on changed
+frontend JavaScript/JSX files. Frontend production build passed. No
+browser-based account creation or employee password setup was performed;
+do not yet represent the workflow as business-user accepted.
+
+## Stage 1 Task 1.4B — Employee login access-denied correction
+
+**Status:** Root cause verified; onboarding role correction implemented
+and automated-test verified. The existing incomplete synthetic account
+was inspected read-only and still needs a one-time self-role assignment
+by a Super Admin. Browser login was not repeated.
+
+- [x] Inspect the latest synthetic account without exposing credentials:
+  the account was active, had a password hash, and its setup token was
+  consumed. Audit history confirmed successful initial password setup
+  and successful standalone login.
+- [x] Confirm the denial point from audit history: `/api/auth/me` lacked
+  `profile.read.self` and `/api/auth/access` lacked `roles.read.self`.
+  The account had no role assignments. Session creation was successful;
+  role authorization, not password verification or session restoration,
+  prevented the workspace from loading.
+- [x] Automatically assign `associate` at self scope to Associate
+  accounts and `floor-manager` at self scope to Floor Manager accounts.
+  Other designations are rejected until a verified basic-role mapping
+  exists. The assignment is recorded in canonical role history and audit
+  projections.
+- [x] Filter scope-bound permissions by the assignment scope. A
+  self-scoped Floor Manager receives employee workspace permissions but
+  not store-review permissions or reviewer navigation. Store-review
+  permissions remain dependent on a separately authorized store scope.
+- [x] Prevent revocation of an active employee's last valid workspace
+  role and reject edits that would make a mapped designation conflict
+  with its workspace role. Missing-role errors after a valid login now
+  direct the user to an administrator without exposing backend details.
+- [x] Preserve Super Admin and ordinary API authorization; no role,
+  schema, dependency, or application account data was changed in the
+  live database during diagnosis.
+
+**Existing-account repair:** Accounts created before this correction
+remain unchanged. In Employee Management, select the incomplete active
+account, assign its matching self-scoped role (`Associate` → `associate`,
+or `Floor Manager` → `floor-manager`), and provide an audit reason. Do
+not grant store/reviewer scope as part of this repair.
+
+**Verification:** Backend checks passed. Backend tests passed **86/86**
+against the isolated standalone test database. Frontend tests passed
+**5/5**, targeted ESLint passed, and the production build passed. The
+live account's state and audit records were read only; browser login and
+session restoration remain operator acceptance steps.
+
+## Stage 1 Task 1.5 — Rule-driven OJT assignments and employee workspace
+
+**Status:** Implemented and automated-test verified. Associate and Floor
+Manager rule templates were initialized in local development database
+`vmart_digital_ojt` on 15 Dec 2026. The assignment-cycle index migration,
+recurring job deployment and authenticated business browser acceptance
+have not been performed.
+
+- [x] Add versioned MongoDB OJT rule templates for the existing Associate
+  and Floor Manager checklists. Rule templates hold effective dates,
+  scoring, seven-calendar-day assignment duration and a
+  three-calendar-month refresher interval. Admins can inspect and
+  activate/deactivate rules; checklist content remains read-only.
+- [x] Create Super-Admin-protected initial/refresher assignments. The
+  backend derives designation and checklist from the employee account
+  and active rule, rejects duplicate cycles, and snapshots the checklist
+  and rule so later edits do not change existing assignments.
+- [x] Store assignment dates, cycle identity, completion and refresher
+  eligibility. Refresher cycles require a prior approved Pass and the
+  eligibility date; calendar-month arithmetic clamps to the last valid
+  day of the month.
+- [x] Add a self-scoped employee dashboard, paginated assignment history
+  and paginated in-app notifications. Assignment, review, due-soon and
+  overdue events remain scoped to the owning employee.
+- [x] Add paginated Super Admin assignment monitoring with search and
+  designation/status filters. The interface does not assign reviewers
+  or grant Super Admin approval authority.
+- [x] Add idempotent scheduled-work processing for eligible refreshers
+  and due notifications. Due-soon notifications use a 24-hour window;
+  recurring execution is not configured by this code change.
+- [x] Preserve standalone MongoDB operation. The assignment workflow
+  uses conditional/single-document updates; no transaction, replica-set
+  requirement, new dependency or legacy
+  `conversion_ojt_submissions` change was introduced.
+
+**Database initialization — completed locally:** The guarded command
+below was run against the approved local development database
+`vmart_digital_ojt`. It reported the two existing checklists as
+`alreadyExisting` and created exactly `conversion-associate` and
+`conversion-floor-manager` version 1. Both rules are active and reference
+their matching published checklist. The initializer's insert-only path
+does not update or delete existing checklist documents. The checklist
+confirmation flag remains `false` for both records; this operation did
+not assert business confirmation.
+
+At initializer verification (before the later cycle migration), pre/post
+checks found 2 checklist documents, 4 assignment documents, all 4
+assignments still without cycle IDs, and 0 employee notifications.
+Assignment indexes were unchanged; the old unique employee-only index
+and the new partial employee/cycle index both remained.
+Mongoose automatic index creation was disabled for this invocation; the
+initializer's explicit checklist/rule index calls found the existing
+indexes, and before/after index names matched. No employee assignment,
+assignment migration, notification or refresher processing was run.
+
+The guarded command remains restricted to a non-test, loopback MongoDB
+database in development mode:
+
+```powershell
+npm run seed:conversion-checklists -- --confirm-ojt-config-initialization --database-name=<exact-target-database>
+```
+
+**Existing-assignment migration — completed locally (2026-12-15):** The
+exact command below was run after the live preflight matched the audited
+development target and four-record baseline. It backfilled all 4
+assignments with stable `legacy:<assignment-id>` cycle IDs. Post-run
+read-only verification confirmed 4 assignments, no missing IDs or
+duplicate employee/cycle pairs, and the expected cycle ID for every
+original assignment. Assignment IDs, employee keys, statuses, checklist
+references, all other assignment fields (including embedded submission
+and review history, scores, remarks and timestamps) remained unchanged.
+Rule and checklist counts remained 2 each; notifications remained 0 and
+application collection counts were unchanged.
+
+Before migration, indexes included the unique `employeeKey_1` index and
+the unique partial `employeeKey_1_cycleId_1` index. After verification of
+the backfill and compound index, the script removed `employeeKey_1`.
+Post-run verification confirmed the compound index has ordered keys
+`employeeKey: 1, cycleId: 1`, is unique, and has partial filter
+`{ cycleId: { $type: "string" } }`. The migration changed no rule-template
+references on assignments. The pre/post data comparison was held in
+memory; no snapshot file was saved.
+
+The migration requires
+`NODE_ENV=development`, a loopback MongoDB host, the exact configured
+database `vmart_digital_ojt`, and the explicit confirmation flag. It
+preflights duplicate employee/cycle values, assigns each missing cycle a
+stable `legacy:<assignment-id>` value using conditional updates, checks
+that each update matched exactly one record, and re-reads assignments to
+verify cycle IDs plus unchanged assignment IDs and employee keys. It then
+creates or recognizes the expected employee/cycle unique index and
+verifies its ordered keys, uniqueness and partial filter before dropping
+the old unique employee-only index. A failure before that point retains
+the old index. The migration changes only the cycle ID field; it does not
+recreate assignments or rewrite submission/review history. It can resume
+after a partial backfill and recognizes an already-correct index.
+
+```powershell
+npm run migrate:ojt-assignment-cycles -- --confirm-cycle-index-migration --database-name=vmart_digital_ojt
+```
+
+**Scheduled processing:** The protected Super Admin button can manually
+run the same due-work processing. The operator command below can create
+refresher assignment and notification records. No recurring server
+scheduler or production job has been configured.
+
+```powershell
+npm run process:ojt-scheduled-work -- --confirm-ojt-scheduled-processing --database-name=<exact-target-database>
+```
+
+**Limitations:** Production reviewer/store mapping remains unavailable;
+submissions still depend on the existing verified reviewer mapping.
+Store-wise reporting, assignment correction/reissue policy, recurring
+job deployment, production configuration and real-employee acceptance
+remain incomplete. The older synthetic account still needs its
+self-scoped role repair before its browser login acceptance.
+
+**Verification:** Backend `npm run check` passed. Backend tests passed
+**101/101**; the authentication/workflow suite uses the isolated
+`vmart_digital_ojt_auth_test` standalone database, and migration safeguard
+tests use in-memory collection fakes without connecting to MongoDB.
+After the migration, `npm run check` passed again and the focused
+migration safeguard tests passed **9/9**; `git diff --check` passed.
+Frontend tests passed **5/5**. Targeted ESLint passed on changed
+JavaScript/JSX files. The frontend production build passed. The
+unauthenticated sign-in page rendered at `http://127.0.0.1:5178/`; no
+account was used and no authenticated browser workflow was tested.
+
+## Stage 1 Task 1.6A — Employee workflow acceptance
+
+**Status:** Verified against the isolated `vmart_digital_ojt_auth_test`
+database with synthetic Associate, Floor Manager, and no-assignment
+accounts. Stage 1.6B (manager L1/L2 review) is not started.
+
+**Submission bug fix:** Rule-created assignments now submit with the real
+assignment template reference and embedded checklist snapshot. Associate
+(17 observations) and Floor Manager (26 observations) submissions each
+persisted one attempt with the matching template ID, snapshot version,
+correct response count, and review level `L1`. Editing or resubmitting a
+submitted checklist returned `409` with no duplicate attempt.
+
+**Acceptance results:**
+
+| Scenario | Evidence | Result |
+| --- | --- | --- |
+| A — Associate workflow | Fresh cycle: draft, logout/sign-in restore, submit, read-only, 17-item history, notifications (browser 9/9); existing submission dashboard/history checks | Pass |
+| B — Floor Manager workflow | 26-item checklist, draft save/restore, submit, read-only, history, scoped notifications, mark-as-read (browser all checks) | Pass |
+| C — No-assignment employee | Dashboard/checklist/history/notification empty states, zero counts, no admin navigation (browser 5/5) | Pass |
+| D — Isolation and authorization | Cross-employee notification `404`, empty-employee isolation, admin/reviewer/template/report APIs `403`, invalid/expired sessions `401`, CSRF missing `403` (API 9/9) | Pass |
+| E — Notifications | Private to the assigned employee, two events per workflow, unread counts, idempotent mark-as-read | Pass |
+
+**Defect fixed:** History pagination was rendered inside every attempt
+section and inside collapsed assignment cards. It now renders once after
+the history list, including for assignments without attempts. A static
+placement regression test (`frontend/test/employeeHistory.test.js`) guards
+the contract. Single-page history was re-verified in the browser; a 25+
+assignment multi-page dataset was not created.
+
+**Limitation:** Submission reviewer routing still comes from the approved
+mock identity catalog. A synthetic account outside that catalog received
+the intended `503` reviewer-mapping error. Authoritative store/reviewer
+mapping remains required for real-employee rollout and Stage 1.6B.
+
+**Validation:** Backend tests passed **102/102** using the separate
+`vmart_digital_ojt_auth_test_run` database via the new `TEST_MONGODB_URI`
+guard; `npm run check` and `git diff --check` passed. Frontend tests passed
+**6/6**, the production build passed, and targeted ESLint passed. Full
+frontend ESLint still reports two pre-existing errors in
+`ChecklistMaster.jsx` and `ConversionApprovals.jsx`, which were not
+modified. Synthetic credentials were reset only in the isolated database;
+no main-database, real-account, or production changes were made.
+Notifications remain in-app only.
+
+**Next:** Stage 1.6B — manager L1/L2 review and approval acceptance.
 
 ## Completion percentage policy
 
@@ -1018,30 +1420,43 @@ development task:
 
 ## Immediate next action
 
-**Before Stage 1 Task 1.4:** after explicit approval, complete the local
-backup/configuration and transition steps in Stage 7C, then verify the
-new standalone account. Do not run that command as part of this coding
-task.
+The existing synthetic account predates automatic role assignment. Use
+Employee Management to grant its matching self-scoped role, then verify
+login, session restoration and role-filtered navigation in a browser.
+The account and Super Admin records were not modified during this task.
 
-**Recommended next implementation task:** Stage 1 Task 1.4 — implement
-Super Admin employee account management, after the operator has created
-and verified the separate local administrator account.
+Before using OJT assignment cycles in an existing local database, review
+the effects of the guarded configuration initializer and assignment
+cycle-index migration in Stage 1 Task 1.5. Run neither against the
+application database until the exact target and backup are approved.
+
+**Recommended next implementation task:** After browser acceptance,
+Stage 1 Task 1.6 — implement authoritative reviewer/store mapping using
+V-Mart-approved employee and hierarchy data. PeopleStrong is not a
+prerequisite if V-Mart approves another authoritative source for the
+standalone release.
 
 **Remaining critical work, in order:**
-1. Complete the approval-gated local transition and standalone-login
-   verification in Stage 7C.
-2. Task 1.4: implement Super Admin employee account management.
-3. Task 1.5: implement employee onboarding and secure password setup.
-4. Task 1.6: implement authoritative manager/reviewer mapping.
-5. Task 1.7: implement manual OJT assignment.
-6. Complete production identity, infrastructure, backup/recovery and
-   business acceptance gates before any production rollout.
+1. Repair the older synthetic account's self-scoped role and complete
+   employee login/session browser acceptance.
+2. Obtain approved V-Mart employee/store/manager data and implement
+   authoritative reviewer mapping.
+3. After explicit database/backup approval, initialize local OJT
+   configuration and migrate existing assignment indexes; configure
+   recurring processing only in the approved deployment environment.
+4. Approve assignment correction/reissue policy and complete
+   store-scoped reporting, production identity, infrastructure,
+   backup/recovery and business acceptance gates.
 
 **External dependencies:** V-Mart IT/security must approve the real
 administrator identity and secure credential handover; provide the
 official PeopleStrong integration protocol, trusted identity claims and
 callback/security requirements; provide authoritative employee,
-organisation and manager data through approved sources; and approve
-production Super Admin provisioning, MongoDB backup/recovery, hosting,
-DNS/HTTPS, proxy/cookie and deployment configuration. Do not invent
-PeopleStrong endpoints or schemas.
+organisation, store and manager data through approved sources; confirm
+assignment correction/reissue policy; and approve production Super Admin
+provisioning, MongoDB backup/recovery, hosting, DNS/HTTPS, proxy/cookie
+and deployment configuration. The current rule templates use a
+seven-calendar-day due date and three-calendar-month refresher interval.
+PeopleStrong integration is not a prerequisite for standalone employee
+onboarding or OJT assignments if another approved identity/data source
+is provided. Do not invent PeopleStrong endpoints or schemas.

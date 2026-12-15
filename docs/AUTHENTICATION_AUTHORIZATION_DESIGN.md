@@ -1,10 +1,16 @@
 # Authentication and Authorisation Design
 
-**Status:** Standalone password authentication and standalone-compatible
-role administration and the local Super Admin transition mechanism are
-implemented and automated-test verified. The transition has not been run
-against the local application database; production provisioning is not
-implemented or approved.
+**Status:** Standalone password authentication, standalone-compatible
+role administration, local Super Admin transition mechanism, and
+Super-Admin-managed employee account creation with one-time initial
+password setup are implemented and automated-test verified. Rule-driven
+OJT assignment administration and the self-scoped employee workspace are
+also implemented and automated-test verified. Employee onboarding and
+the OJT workflow have not yet been accepted through an authenticated
+browser business test. OJT configuration initialization and the
+assignment-cycle index migration have not been run against the local
+application database; production provisioning is not implemented or
+approved.
 PeopleStrong/ClickHouse identity verification, production deployment and
 the remaining controls in this design are not implemented or approved.
 **Scope:** Authentication and access foundations for the modular V-Mart
@@ -36,7 +42,9 @@ The initial standalone release uses a separate username/employee-code and
 password path while PeopleStrong is deferred:
 
 - `AppUser` stores only a Node `crypto.scrypt` password hash; login
-  responses never return the hash or a password.
+  responses never return the hash or a password. Pending employee
+  onboarding stores a SHA-256 hash of a random one-time setup token and
+  its expiry, never the plaintext token.
 - The one-time `backend/npm run bootstrap:super-admin` operator command
   creates the initial account and platform grant from `INITIAL_SUPER_ADMIN_USERNAME`,
   `INITIAL_SUPER_ADMIN_PASSWORD` and `INITIAL_SUPER_ADMIN_DISPLAY_NAME`
@@ -58,10 +66,71 @@ password path while PeopleStrong is deferred:
 - Development mock authentication remains a separate explicit
   development-only mode and is not exposed by production builds.
 
-Employee account creation, secure onboarding/password reset, verified
-employee status and hierarchy, and manager/reviewer mapping are not part
-of the authentication task. Role administration has since been
-redesigned for standalone MongoDB as described below.
+Manual employee account creation and one-time initial-password setup are
+implemented as described below. Password reset, verified employee
+status and hierarchy, and manager/reviewer mapping are not implemented.
+Role administration has since been redesigned for standalone MongoDB as
+described below.
+
+### Super Admin employee account onboarding
+
+- The existing `platform.role_assignment.manage` permission protects
+  account search, creation, permitted profile edits, account status
+  changes, setup-link issuance and account history. Mutations use the
+  existing session, CSRF and trusted-Origin controls.
+- The unique `employeeKey` is the account identifier and standalone
+  login name; there is no separate username field. The supported profile
+  fields are display name and designation. Store, region, manager and
+  employee-directory verification fields are not present and are not
+  inferred.
+- New accounts receive an individual standalone identity link and start
+  active without a password. Account creation also assigns the existing
+  designation-mapped employee workspace role: Associate → `associate`,
+  Floor Manager → `floor-manager`, both at self scope. Other designations
+  are rejected until an approved basic-access mapping exists. The role
+  assignment is recorded in canonical role history and audit projections.
+- A self-scoped Floor Manager assignment does not carry store-scoped
+  review permissions into effective grants or frontend navigation.
+  Store/reviewer permissions require an independently authorized store
+  scope; no reviewer or evaluator authority is granted during onboarding.
+- The last valid employee workspace role cannot be revoked while the
+  account is active. A designation edit that conflicts with an existing
+  Associate/Floor Manager workspace role is rejected rather than leaving
+  the role and employee interface inconsistent.
+- A 32-byte cryptographically random token is returned once to the
+  authenticated Super Admin. The frontend shows it as a fragment-based
+  setup link for manual sharing through an approved private channel;
+  no email/SMS service is assumed. The database stores only the SHA-256
+  token hash and a 24-hour expiry. The token is cleared atomically after
+  initial password configuration, and a password-configured account
+  cannot receive another setup link through this workflow.
+- Anonymous token verification and password setup require the trusted
+  frontend origin and are rate-limited by source address and token using
+  the existing `login_attempts` collection. Passwords use the existing
+  scrypt implementation and its 12–1024 character policy. Setup errors
+  do not identify an account; token values are not written to audit
+  records or API paths.
+- Account status changes increment `authorizationVersion` and attempt
+  to revoke active sessions. Disabled accounts are rejected by both
+  login and session authentication. Self-deactivation and deactivation
+  of any account with an active Super Admin grant are blocked.
+- Account creation, profile updates, setup-link issuance, successful
+  initial password setup and activation/deactivation are audited using
+  event metadata only. Password reset, automated link delivery and
+  browser-based business acceptance remain outstanding.
+- During Stage 1.4B diagnosis, read-only inspection of the latest
+  synthetic account found it active, with a password hash and consumed
+  setup token but no role assignment. Audit records proved password setup
+  and standalone login succeeded, then `/api/auth/me` and
+  `/api/auth/access` were denied for missing `profile.read.self` and
+  `roles.read.self`. The session was valid; role authorization was the
+  cause. Existing incomplete accounts are not backfilled automatically
+  and require a Super Admin to assign their matching self-scoped role.
+- The additive `app_users` fields are optional for existing records.
+  A sparse unique index on `setupTokenHash` supports token lookup and
+  prevents hash collisions. Verify the index is present as part of
+  production database deployment checks; no backfill or transaction is
+  required.
 
 ### Local-only transition from the development-mock Super Admin
 
@@ -218,7 +287,7 @@ MongoDB holds application-owned identity links, roles/grants, sessions, configur
 
 | Collection | Purpose and key fields | Relationship / controls |
 |---|---|---|
-| `app_users` | Application profile keyed by `employeeKey`; provider links `{issuer, subject}`; interim standalone `passwordHash`; minimal display name/designation; account status and `authorizationVersion`. | Password hashes are excluded from normal queries and responses. Unique employee key and provider issuer+subject; the interim bootstrap identity is not verified against ClickHouse. |
+| `app_users` | Application profile keyed by `employeeKey`; provider links `{issuer, subject}`; interim standalone `passwordHash`; optional hashed setup token/expiry; minimal display name/designation; account status and `authorizationVersion`. | Password hashes and setup-token hashes are excluded from ordinary queries and responses. Unique employee key and provider issuer+subject; the interim bootstrap identity is not verified against ClickHouse. |
 | `role_definitions` | Stable role code, display label, permission keys, scope type, sensitivity, active/version metadata. | Permission catalog is centrally controlled and audited. Users cannot self-edit roles/permissions. |
 | `role_assignments` | Employee key, role code, scope reference/type, grant source (`mapping` or explicit admin grant), effective dates, active/revoked state, granting actor and reason. | Many-to-one from employee to grants; one employee may have multiple roles/scopes. Enforce non-overlapping duplicate active grants. Sensitive grants require explicit authorised assignment. |
 | `role_assignment_events` | Append-only grant/revoke/scope-change events with actor, subject, before/after references, time, reason, correlation ID. | Preserves role history; do not overwrite event history when current grants change. |
@@ -278,6 +347,43 @@ Use permission keys such as `conversion.assignment.read_self`, `conversion.assig
 5. The application currently exposes no additional Super Admin grant API and rejects every Super Admin revocation. Any additional-admin or recovery workflow requires a separately approved IT/security design with fresh identity verification, re-authentication where supported, explicit reasons, and audit events.
 6. Preserve the current conservative restriction until an approved last-admin recovery process exists. Do not claim that the application dynamically counts active Super Admins; it currently prevents all app-driven revocations instead.
 7. Re-check identity status and explicit grant on sensitive administration requests. Revoke sessions and access promptly when the identity is inactive, the grant is revoked, or the employee is transferred outside an authorized scope.
+
+## OJT workspace and assignment authorization
+
+- Employee dashboard, history, notification-list and notification
+  read-state operations require authentication and the existing
+  `conversion.assignment.read.self` or
+  `conversion.assignment.submit.self` permission. Employee identity is
+  derived from the authenticated session; queries and notification
+  updates are constrained to that employee key.
+- OJT rule, checklist and assignment administration APIs require the
+  authenticated `platform.role_assignment.manage` permission. State
+  changes also require the existing CSRF protection. Assignment creation
+  validates an active employee and derives designation/checklist from
+  the account and active rule; client-supplied checklist, reviewer,
+  scope or due-date values do not override the server decision.
+- Super Admin administers assignments but is not automatically an
+  evaluator or reviewer. Reviewer hierarchy remains dependent on the
+  separately authorized mapping; the development fixtures are not a
+  production authority.
+- Assignment records retain cycle IDs, due/completion dates and frozen
+  rule/checklist snapshots. Refresher cycles require a prior completed,
+  approved Pass and the stored eligibility timestamp. The legacy
+  employee-only unique index must be replaced with the employee/cycle
+  index before multiple cycles can be supported in an existing database.
+- Due-soon (24-hour window) and overdue notifications and eligible
+  refreshers are processed by a protected manual admin action or the
+  operator processing command. The code does not install a recurring
+  scheduler; production job ownership, cadence and deployment must be
+  approved and configured separately.
+- The explicit local initializer created the two missing OJT rules in
+  `vmart_digital_ojt`; it did not alter existing checklist records or
+  create assignments. The assignment-cycle migration has not been run.
+  It is restricted to development mode, a loopback host and the exact
+  database name; it verifies assignment backfill and the compound unique
+  index before removing the legacy employee-only index. It updates only
+  cycle IDs and supports safe reruns after partial backfill. Do not run
+  it without separate explicit approval.
 
 ## IT dependencies and unresolved questions
 

@@ -151,3 +151,37 @@ This amendment supersedes earlier workflow wording where it conflicts:
 - Associate review chain: employee submission -> L1 Floor Manager -> L2 Store Manager/ASM. Floor Manager review chain: employee submission -> L1 Store Manager/ASM; no L2 review for Floor Managers.
 - Admin-authored checklists must support configurable question/answer field types and per-question answer/point rules. The supported field-type catalog and scoring treatment for free-text answers must be specified during the checklist-builder design.
 - A local Development Super Admin account may be provisioned from an email for testing only. The email is not verified and does not create a production identity. Existing synthetic Associate, Floor Manager and reviewer identities remain development-only test actors.
+
+## Assignment rules and employee workspace amendment — 15 Dec 2026
+
+This amendment records the implemented development rule model. It
+supersedes the earlier one-checklist-per-employee-for-the-total-OJT-
+duration wording only for the refresher schedule described below:
+
+- A Super Admin manually creates an initial assignment for an active
+  employee. The backend selects the approved checklist from the
+  employee's saved designation and the active effective rule; the client
+  cannot choose a checklist or reviewer.
+- An assignment is due seven calendar days after creation. Its checklist
+  and rule/scoring configuration are snapshotted so later template or
+  rule changes do not alter an existing cycle.
+- A refresher becomes eligible three calendar months after a completed,
+  finally approved Pass. Calendar-month arithmetic clamps to the last
+  valid day of the resulting month. A failed, returned, incomplete or
+  unapproved cycle does not qualify.
+- Initial and refresher cycles are retained separately. Duplicate
+  assignment cycles are rejected. No assignment correction/reissue
+  policy is currently approved or implemented.
+- The employee workspace shows the employee's own current assignment,
+  history, due dates, results and in-app notifications. Notifications
+  include assignment/review events, a due-soon reminder during the
+  24-hour window before a due date, and an overdue notice. No email, SMS
+  or push delivery is configured.
+- Super Admin can inspect rule/checklist configuration and monitor
+  assignment states without becoming an evaluator or reviewer. Real
+  reviewer/store mapping and store-scoped reports remain dependent on
+  approved V-Mart employee and hierarchy data.
+- Rule/checklist configuration initialization and the assignment-cycle
+  index migration are explicit operator actions and have not been run
+  against the application database. Recurring due-work processing is
+  not configured in a deployment.

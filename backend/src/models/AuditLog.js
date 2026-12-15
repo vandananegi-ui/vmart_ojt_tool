@@ -6,7 +6,7 @@ const auditLogSchema = new mongoose.Schema({
   subjectEmployeeKey: { type: String, default: null, index: true },
   eventType: {
     type: String,
-    enum: ['login_succeeded', 'login_denied', 'logout', 'access_denied', 'session_expired', 'session_invalidated', 'role_granted', 'role_denied', 'role_revoked', 'role_permissions_updated', 'self_approval_denied', 'review_authorization_checked'],
+    enum: ['login_succeeded', 'login_denied', 'logout', 'access_denied', 'session_expired', 'session_invalidated', 'role_granted', 'role_denied', 'role_revoked', 'role_permissions_updated', 'self_approval_denied', 'review_authorization_checked', 'employee_account_created', 'employee_details_updated', 'employee_setup_link_issued', 'employee_initial_password_configured', 'employee_account_activated', 'employee_account_deactivated', 'ojt_assignment_created', 'ojt_rule_status_changed'],
     required: true,
   },
   outcome: { type: String, enum: ['success', 'denied'], required: true },

@@ -1,16 +1,19 @@
 import { Router } from 'express'
 import mongoose from 'mongoose'
+import { randomBytes } from 'node:crypto'
 import AppUser from '../models/AppUser.js'
 import AuditLog from '../models/AuditLog.js'
 import RoleAssignment from '../models/RoleAssignment.js'
 import RoleAssignmentEvent from '../models/RoleAssignmentEvent.js'
 import RoleDefinition from '../models/RoleDefinition.js'
+import ConversionOjtAssignment from '../models/ConversionOjtAssignment.js'
 import { mockRoleDefinitions } from '../dev/roleCatalog.js'
 import { invalidateEmployeeSessions } from '../security/sessionInvalidation.js'
 import { writeAudit } from '../security/audit.js'
 import { requireAuthentication, requireCsrf } from '../security/authentication.js'
 import { effectiveGrants, requirePermission } from '../security/authorization.js'
 import { createRoleAuditEvent, persistRoleAuditProjection, persistRoleHistoryProjection } from '../security/roleAudit.js'
+import { hashValue } from '../security/session.js'
 
 const DEFAULT_PAGE = 1
 const DEFAULT_LIMIT = 25
@@ -18,9 +21,85 @@ const MAX_PAGE = 1000
 const MAX_LIMIT = 100
 const ROLE_ADMIN_PERMISSION = 'platform.role_assignment.manage'
 const SCOPE_ADMIN_PERMISSION = 'platform.scope.manage'
+const STANDALONE_IDENTITY_ISSUER = 'urn:vmart:standalone-password'
+const SETUP_TOKEN_TTL_MS = 24 * 60 * 60 * 1000
+const EMPLOYEE_WORKSPACE_ROLE_CODES = ['associate', 'floor-manager']
+const REQUIRED_EMPLOYEE_WORKSPACE_PERMISSIONS = [
+  'profile.read.self',
+  'roles.read.self',
+  'conversion.assignment.read.self',
+  'conversion.assignment.submit.self',
+]
+const EMPLOYEE_ACCOUNT_EVENTS = [
+  'employee_account_created',
+  'employee_details_updated',
+  'employee_setup_link_issued',
+  'employee_initial_password_configured',
+  'employee_account_activated',
+  'employee_account_deactivated',
+  'session_invalidated',
+]
+const EMPLOYEE_AUDIT_FIELDS = [
+  'actorEmployeeKey',
+  'subjectEmployeeKey',
+  'eventType',
+  'outcome',
+  'reasonCode',
+  'route',
+  'occurredAt',
+].join(' ')
 const trainingPermissions = new Set(
   mockRoleDefinitions.find((role) => role.code === 'ld-admin').permissions.filter((permission) => permission.startsWith('training.')),
 )
+
+function employeeAccessMapping(designation) {
+  if (typeof designation !== 'string') return null
+  const normalized = designation.trim().toLowerCase()
+  const mapping = {
+    associate: { roleCode: 'associate', designation: 'Associate' },
+    'floor manager': { roleCode: 'floor-manager', designation: 'Floor Manager' },
+  }[normalized]
+  if (!mapping) return null
+  const roleDefinition = mockRoleDefinitions.find((role) => role.code === mapping.roleCode)
+  return roleDefinition ? { ...mapping, roleDefinition } : null
+}
+
+async function ensureEmployeeRoleDefinition(mapping) {
+  await RoleDefinition.updateOne(
+    { code: mapping.roleCode },
+    { $setOnInsert: mapping.roleDefinition },
+    { upsert: true },
+  )
+  const role = await RoleDefinition.findOne({ code: mapping.roleCode, active: true }).lean()
+  if (!role
+    || !role.scopeTypes.includes('self')
+    || !REQUIRED_EMPLOYEE_WORKSPACE_PERMISSIONS.every((permission) => role.permissions.includes(permission))) {
+    return null
+  }
+  return role
+}
+
+async function hasEmployeeWorkspaceGrant(employeeKey, excludedAssignmentId, now = new Date()) {
+  const assignments = await RoleAssignment.find({
+    _id: { $ne: excludedAssignmentId },
+    employeeKey,
+    roleCode: { $in: EMPLOYEE_WORKSPACE_ROLE_CODES },
+    status: 'active',
+    revokedAt: null,
+    assignedAt: { $lte: now },
+    $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+  }).lean()
+  if (!assignments.length) return false
+  const definitions = await RoleDefinition.find({
+    code: { $in: [...new Set(assignments.map((assignment) => assignment.roleCode))] },
+    active: true,
+  }).lean()
+  const definitionsByCode = new Map(definitions.map((role) => [role.code, role]))
+  return assignments.some((assignment) => {
+    const role = definitionsByCode.get(assignment.roleCode)
+    return role && REQUIRED_EMPLOYEE_WORKSPACE_PERMISSIONS.every((permission) => role.permissions.includes(permission))
+  })
+}
 const AUDIT_FIELDS = [
   'actorEmployeeKey',
   'subjectEmployeeKey',
@@ -52,6 +131,37 @@ function pagination(request, response) {
   }
   const limit = Math.min(requestedLimit, MAX_LIMIT)
   return { page, limit, skip: (page - 1) * limit }
+}
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function normalizedEmployeeKey(value) {
+  if (typeof value !== 'string') return null
+  const employeeKey = value.trim().toUpperCase()
+  return /^[A-Z0-9][A-Z0-9._-]{1,119}$/.test(employeeKey) ? employeeKey : null
+}
+
+function validEmployeeText(value, maxLength) {
+  return typeof value === 'string'
+    && value.trim().length > 0
+    && value.trim().length <= maxLength
+    && !/[\u0000-\u001f\u007f]/.test(value)
+}
+
+function safeEmployeeProjection(user, now = new Date()) {
+  return {
+    employeeKey: user.employeeKey,
+    displayName: user.displayName,
+    designation: user.designation,
+    status: user.status,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+    hasPassword: Boolean(user.passwordHash),
+    setupLinkActive: Boolean(user.setupTokenHash && user.setupTokenExpiresAt > now),
+    hasLinkedIdentity: user.identityLinks?.length > 0,
+  }
 }
 
 function validReason(value) {
@@ -122,7 +232,7 @@ function safeAssignmentEvent(event) {
   }
 }
 
-export function createAdminRouter({ mockAuthEnabled, idleMs, secureCookies = false }) {
+export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = false, idleMs, secureCookies = false }) {
   const router = Router()
   const authenticate = requireAuthentication({ enabled: mockAuthEnabled, idleMs, secureCookies })
 
@@ -132,9 +242,73 @@ export function createAdminRouter({ mockAuthEnabled, idleMs, secureCookies = fal
         .select('code label permissions scopeTypes sensitive version -_id')
         .sort({ code: 1 })
         .lean()
-      response.json({ roles })
+      response.json({ roles, trainingPermissions: [...trainingPermissions].sort() })
     } catch {
       response.status(503).json({ error: 'Role catalog is temporarily unavailable.' })
+    }
+  })
+
+  router.get('/dashboard', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    const designation = request.query.designation
+    if (designation !== undefined && !['associate', 'floor_manager'].includes(designation)) {
+      response.status(400).json({ error: 'Designation must be associate or floor_manager.' })
+      return
+    }
+
+    try {
+      const now = new Date()
+      const [activeApplicationAccounts, [assignmentCounts]] = await Promise.all([
+        AppUser.countDocuments({ status: 'active' }),
+        ConversionOjtAssignment.aggregate([
+          ...(designation ? [{ $match: { designation } }] : []),
+          {
+            $facet: {
+              statuses: [{ $group: { _id: '$status', count: { $sum: 1 } } }],
+              reviewLevels: [
+                { $match: { status: 'submitted' } },
+                { $group: { _id: '$currentReviewLevel', count: { $sum: 1 } } },
+              ],
+              outcomes: [
+                { $match: { status: 'completed' } },
+                { $project: { latestAttempt: { $arrayElemAt: ['$submissionHistory', -1] } } },
+                { $match: { 'latestAttempt.status': 'approved', 'latestAttempt.assessmentResult.outcome': { $in: ['Pass', 'Fail'] } } },
+                { $group: { _id: '$latestAttempt.assessmentResult.outcome', count: { $sum: 1 } } },
+              ],
+              overdue: [
+                { $match: { status: { $in: ['assigned', 'in_progress', 'returned'] }, dueAt: { $lt: now } } },
+                { $count: 'count' },
+              ],
+            },
+          },
+        ]),
+      ])
+      const countBy = (rows, key) => rows.find((row) => row._id === key)?.count ?? 0
+      const statuses = assignmentCounts?.statuses ?? []
+      const reviewLevels = assignmentCounts?.reviewLevels ?? []
+      const outcomes = assignmentCounts?.outcomes ?? []
+      const overdue = assignmentCounts?.overdue?.[0]?.count ?? 0
+      const byStatus = Object.fromEntries(statuses.map(({ _id, count }) => [_id, count]))
+
+      response.json({
+        activeApplicationAccounts,
+        activeEmployeeCount: null,
+        activeEmployeeCountUnavailableReason: 'An authoritative employee directory is not configured.',
+        assignments: {
+          total: statuses.reduce((total, row) => total + row.count, 0),
+          notStarted: byStatus.assigned ?? 0,
+          inProgress: byStatus.in_progress ?? 0,
+          submittedAwaitingReview: byStatus.submitted ?? 0,
+          awaitingL1: countBy(reviewLevels, 'L1'),
+          awaitingL2: countBy(reviewLevels, 'L2'),
+          completed: byStatus.completed ?? 0,
+          passed: countBy(outcomes, 'Pass'),
+          failed: countBy(outcomes, 'Fail'),
+        },
+        overdueAssignmentCount: overdue,
+        overdueTrackingUnavailableReason: null,
+      })
+    } catch {
+      response.status(503).json({ error: 'Super Admin dashboard data is temporarily unavailable.' })
     }
   })
 
@@ -142,26 +316,495 @@ export function createAdminRouter({ mockAuthEnabled, idleMs, secureCookies = fal
     const paging = pagination(request, response)
     const search = typeof request.query.search === 'string' ? request.query.search.trim() : ''
     if (!paging) return
-    if (search.length < 2 || search.length > 64) {
-      response.status(400).json({ error: 'Search must contain between 2 and 64 characters.' })
+    const designation = typeof request.query.designation === 'string' ? request.query.designation.trim() : ''
+    const status = typeof request.query.status === 'string' ? request.query.status.trim() : ''
+    if (search.length === 1 || search.length > 120 || designation.length > 80 || !['', 'active', 'disabled'].includes(status)) {
+      response.status(400).json({ error: 'Invalid employee search or filter.' })
       return
     }
 
     try {
-      const filter = { employeeKey: { $regex: `^${search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, $options: 'i' } }
+      const filter = {
+        ...(search ? {
+          $or: [
+            { employeeKey: { $regex: `^${escapeRegex(search)}`, $options: 'i' } },
+            { displayName: { $regex: escapeRegex(search), $options: 'i' } },
+          ],
+        } : {}),
+        ...(designation ? { designation: { $regex: `^${escapeRegex(designation)}$`, $options: 'i' } } : {}),
+        ...(status ? { status } : {}),
+      }
       const [users, total] = await Promise.all([
-        AppUser.find(filter).select('employeeKey status createdAt').sort({ employeeKey: 1 }).skip(paging.skip).limit(paging.limit).lean(),
+        AppUser.find(filter)
+          .select('employeeKey displayName designation status createdAt updatedAt identityLinks')
+          .select('+passwordHash +setupTokenHash +setupTokenExpiresAt')
+          .sort({ createdAt: -1, employeeKey: 1 })
+          .skip(paging.skip)
+          .limit(paging.limit)
+          .lean(),
         AppUser.countDocuments(filter),
       ])
       const items = await Promise.all(users.map(async (user) => ({
-        employeeKey: user.employeeKey,
-        status: user.status,
-        createdAt: user.createdAt,
+        ...safeEmployeeProjection(user),
         roles: await effectiveGrants(user.employeeKey),
       })))
       response.json({ items, page: paging.page, limit: paging.limit, total, totalPages: Math.ceil(total / paging.limit) })
     } catch {
-      response.status(503).json({ error: 'Application user search is temporarily unavailable.' })
+      response.status(503).json({ error: 'Employee accounts are temporarily unavailable.' })
+    }
+  })
+
+  if (standaloneAuthEnabled) {
+    router.post('/users', authenticate, requireCsrf, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+      const body = request.body
+      const employeeKey = normalizedEmployeeKey(body?.employeeKey)
+      if (!body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).length !== 3
+        || !employeeKey
+        || !validEmployeeText(body.displayName, 120)
+        || !validEmployeeText(body.designation, 80)) {
+        response.status(400).json({ error: 'Provide a valid employee identifier, name, and designation.' })
+        return
+      }
+
+      const accessMapping = employeeAccessMapping(body.designation)
+      if (!accessMapping) {
+        response.status(400).json({ error: 'Employee onboarding currently supports only Associate and Floor Manager designations.' })
+        return
+      }
+
+      let accessRole
+      try {
+        accessRole = await ensureEmployeeRoleDefinition(accessMapping)
+      } catch {
+        response.status(503).json({ error: 'The required employee access role is temporarily unavailable. No account was created.' })
+        return
+      }
+      if (!accessRole) {
+        response.status(503).json({ error: 'The required employee access role is unavailable or incomplete. No account was created.' })
+        return
+      }
+
+      const setupToken = randomBytes(32).toString('base64url')
+      const setupTokenExpiresAt = new Date(Date.now() + SETUP_TOKEN_TTL_MS)
+      let user
+      try {
+        user = await AppUser.create({
+          employeeKey,
+          identityLinks: [{ issuer: STANDALONE_IDENTITY_ISSUER, subject: employeeKey }],
+          displayName: body.displayName.trim(),
+          designation: accessMapping.designation,
+          status: 'active',
+          authorizationVersion: 1,
+          setupTokenHash: hashValue(setupToken),
+          setupTokenExpiresAt,
+        })
+      } catch (error) {
+        if (error?.code === 11000) {
+          response.status(409).json({ error: 'An account or standalone identity already exists for that employee identifier.' })
+          return
+        }
+        response.status(503).json({ error: 'Employee account could not be created.' })
+        return
+      }
+
+      const scope = { type: 'self', id: employeeKey }
+      const actorEmployeeKey = request.auth.user.employeeKey
+      const occurredAt = new Date()
+      const roleAuditEvent = createRoleAuditEvent({
+        actorEmployeeKey,
+        subjectEmployeeKey: employeeKey,
+        eventType: 'role_granted',
+        reasonCode: 'employee_designation_access',
+        route: request.path,
+        roleCode: accessRole.code,
+        scopeType: scope.type,
+        scopeId: scope.id,
+        occurredAt,
+      })
+      const roleHistoryEvent = {
+        eventId: roleAuditEvent.eventId,
+        action: 'granted',
+        newScope: scope,
+        actorEmployeeKey,
+        reason: 'Required self-scoped employee workspace access from the supported designation mapping.',
+        occurredAt,
+        auditEvent: roleAuditEvent,
+      }
+
+      let assignment
+      try {
+        assignment = await RoleAssignment.create({
+          employeeKey,
+          roleCode: accessRole.code,
+          scope,
+          grantSource: 'designation-mapping',
+          status: 'active',
+          grantedByEmployeeKey: actorEmployeeKey,
+          reason: roleHistoryEvent.reason,
+          assignedAt: occurredAt,
+          history: [roleHistoryEvent],
+        })
+      } catch {
+        response.status(503).json({ error: 'The account was created, but its required employee access role could not be assigned. Do not share the setup link; refresh the account and contact an administrator.' })
+        return
+      }
+
+      const [roleAuditPersisted, roleHistoryPersisted] = await Promise.all([
+        persistRoleAuditProjection(roleAuditEvent),
+        persistRoleHistoryProjection({
+          ...roleHistoryEvent,
+          assignmentId: assignment._id,
+          employeeKey,
+          roleCode: assignment.roleCode,
+        }),
+      ])
+
+      try {
+        await writeAudit({
+          actorEmployeeKey,
+          subjectEmployeeKey: employeeKey,
+          eventType: 'employee_account_created',
+          outcome: 'success',
+          reasonCode: 'super_admin_created_standalone_account',
+          route: request.path,
+        })
+        await writeAudit({
+          actorEmployeeKey,
+          subjectEmployeeKey: employeeKey,
+          eventType: 'employee_setup_link_issued',
+          outcome: 'success',
+          reasonCode: 'initial_setup_link',
+          route: request.path,
+        })
+      } catch {
+        response.status(503).json({ error: 'The account and employee access role were created, but the audit record could not be confirmed. Refresh the account list before retrying.' })
+        return
+      }
+
+      response.status(201).json({
+        employee: safeEmployeeProjection(user),
+        roleAssignment: {
+          roleCode: assignment.roleCode,
+          label: accessRole.label,
+          scope: assignment.scope,
+        },
+        roleAuditPersisted,
+        roleHistoryPersisted,
+        setupToken,
+        setupTokenExpiresAt,
+      })
+    })
+
+    router.get('/users/:employeeKey', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+      const employeeKey = normalizedEmployeeKey(request.params.employeeKey)
+      if (!employeeKey) {
+        response.status(400).json({ error: 'Invalid employee identifier.' })
+        return
+      }
+      try {
+        const user = await AppUser.findOne({ employeeKey })
+          .select('+passwordHash +setupTokenHash +setupTokenExpiresAt')
+          .lean()
+        if (!user) {
+          response.status(404).json({ error: 'Employee account not found.' })
+          return
+        }
+        response.json({
+          employee: safeEmployeeProjection(user),
+          roles: await effectiveGrants(employeeKey),
+        })
+      } catch {
+        response.status(503).json({ error: 'Employee account details are temporarily unavailable.' })
+      }
+    })
+
+    router.put('/users/:employeeKey', authenticate, requireCsrf, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+      const employeeKey = normalizedEmployeeKey(request.params.employeeKey)
+      const body = request.body
+      if (!employeeKey) {
+        response.status(400).json({ error: 'Invalid employee identifier.' })
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).length !== 2
+        || !Object.hasOwn(body, 'displayName')
+        || !Object.hasOwn(body, 'designation')
+        || !validEmployeeText(body.displayName, 120)
+        || !validEmployeeText(body.designation, 80)) {
+        response.status(400).json({ error: 'Only a valid display name and designation may be edited.' })
+        return
+      }
+
+      try {
+        const mappedAssignments = await RoleAssignment.find({
+          employeeKey,
+          roleCode: { $in: EMPLOYEE_WORKSPACE_ROLE_CODES },
+          status: 'active',
+          revokedAt: null,
+          'scope.type': 'self',
+          'scope.id': employeeKey,
+        }).select('roleCode').lean()
+        const nextMapping = employeeAccessMapping(body.designation)
+        if (mappedAssignments.length
+          && (!nextMapping || mappedAssignments.some((assignment) => assignment.roleCode !== nextMapping.roleCode))) {
+          response.status(409).json({ error: 'The designation cannot be changed because it would no longer match the employee workspace role. Contact an administrator to review the role mapping first.' })
+          return
+        }
+        const user = await AppUser.findOneAndUpdate(
+          { employeeKey },
+          { $set: {
+            displayName: body.displayName.trim(),
+            designation: mappedAssignments.length ? nextMapping.designation : body.designation.trim(),
+          } },
+          { returnDocument: 'after', runValidators: true },
+        ).select('+passwordHash +setupTokenHash +setupTokenExpiresAt')
+        if (!user) {
+          response.status(404).json({ error: 'Employee account not found.' })
+          return
+        }
+        try {
+          await writeAudit({
+            actorEmployeeKey: request.auth.user.employeeKey,
+            subjectEmployeeKey: employeeKey,
+            eventType: 'employee_details_updated',
+            outcome: 'success',
+            reasonCode: 'super_admin_updated_profile_fields',
+            route: request.path,
+          })
+        } catch {
+          response.status(503).json({ error: 'Employee details were updated, but the audit record could not be confirmed.' })
+          return
+        }
+        response.json({ employee: safeEmployeeProjection(user) })
+      } catch {
+        response.status(503).json({ error: 'Employee details could not be updated.' })
+      }
+    })
+
+    router.put('/users/:employeeKey/status', authenticate, requireCsrf, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+      const employeeKey = normalizedEmployeeKey(request.params.employeeKey)
+      const body = request.body
+      if (!employeeKey || !body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).length !== 1
+        || !['active', 'disabled'].includes(body.status)) {
+        response.status(400).json({ error: 'Provide a valid employee identifier and account status.' })
+        return
+      }
+      if (body.status === 'disabled'
+        && normalizedEmployeeKey(request.auth.user.employeeKey) === employeeKey) {
+        response.status(409).json({ error: 'You cannot deactivate your own account.' })
+        return
+      }
+
+      try {
+        const current = await AppUser.findOne({ employeeKey })
+        if (!current) {
+          response.status(404).json({ error: 'Employee account not found.' })
+          return
+        }
+        if (current.status === body.status) {
+          response.status(409).json({ error: `This account is already ${body.status}.` })
+          return
+        }
+        if (body.status === 'disabled' && await RoleAssignment.exists({
+          employeeKey,
+          roleCode: 'super-admin',
+          status: 'active',
+          revokedAt: null,
+        })) {
+          response.status(409).json({ error: 'Super Admin accounts are protected from deactivation. Contact V-Mart IT for account recovery.' })
+          return
+        }
+
+        const statusUpdate = {
+          $set: { status: body.status },
+          $inc: { authorizationVersion: 1 },
+        }
+        if (body.status === 'disabled') {
+          statusUpdate.$unset = { setupTokenHash: '', setupTokenExpiresAt: '' }
+        }
+        const updated = await AppUser.findOneAndUpdate(
+          { _id: current._id, status: current.status },
+          statusUpdate,
+          { returnDocument: 'after', runValidators: true },
+        )
+        if (!updated) {
+          response.status(409).json({ error: 'The account status changed concurrently. Refresh and try again.' })
+          return
+        }
+
+        let sessionsInvalidated = true
+        try {
+          await invalidateEmployeeSessions(employeeKey, {
+            actorEmployeeKey: request.auth.user.employeeKey,
+            reasonCode: body.status === 'disabled' ? 'employee_account_deactivated' : 'employee_account_reactivated',
+          })
+        } catch {
+          sessionsInvalidated = false
+        }
+
+        try {
+          await writeAudit({
+            actorEmployeeKey: request.auth.user.employeeKey,
+            subjectEmployeeKey: employeeKey,
+            eventType: body.status === 'disabled' ? 'employee_account_deactivated' : 'employee_account_activated',
+            outcome: 'success',
+            reasonCode: body.status === 'disabled' ? 'super_admin_deactivated_account' : 'super_admin_activated_account',
+            route: request.path,
+          })
+        } catch {
+          response.status(503).json({ error: 'Account status changed, but its audit record could not be confirmed. Verify the account before retrying.' })
+          return
+        }
+
+        const updatedUser = await AppUser.findById(updated._id)
+          .select('+passwordHash +setupTokenHash +setupTokenExpiresAt')
+          .lean()
+        response.json({
+          employee: safeEmployeeProjection(updatedUser),
+          sessionsInvalidated,
+          warning: sessionsInvalidated ? null : 'The account status changed and authentication is blocked by the backend, but session revocation could not be confirmed.',
+        })
+      } catch {
+        response.status(503).json({ error: 'Account status could not be changed.' })
+      }
+    })
+
+    router.post('/users/:employeeKey/setup-link', authenticate, requireCsrf, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+      const employeeKey = normalizedEmployeeKey(request.params.employeeKey)
+      if (!employeeKey) {
+        response.status(400).json({ error: 'Invalid employee identifier.' })
+        return
+      }
+      if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)
+        || Object.keys(request.body).length !== 0) {
+        response.status(400).json({ error: 'Setup-link requests do not accept data fields.' })
+        return
+      }
+      const setupToken = randomBytes(32).toString('base64url')
+      const setupTokenExpiresAt = new Date(Date.now() + SETUP_TOKEN_TTL_MS)
+      try {
+        const current = await AppUser.findOne({ employeeKey })
+          .select('+passwordHash +setupTokenHash +setupTokenExpiresAt')
+        if (!current) {
+          response.status(404).json({ error: 'Employee account not found.' })
+          return
+        }
+        if (current.status !== 'active') {
+          response.status(409).json({ error: 'Activate the account before issuing a setup link.' })
+          return
+        }
+        if (current.passwordHash) {
+          response.status(409).json({ error: 'This account already has a password. Password reset is not available in this workflow.' })
+          return
+        }
+
+        const updated = await AppUser.findOneAndUpdate(
+          {
+            _id: current._id,
+            status: 'active',
+            passwordHash: { $exists: false },
+            setupTokenHash: current.setupTokenHash ?? null,
+          },
+          {
+            $set: {
+              setupTokenHash: hashValue(setupToken),
+              setupTokenExpiresAt,
+            },
+          },
+          { returnDocument: 'after', runValidators: true },
+        )
+        if (!updated) {
+          response.status(409).json({ error: 'The account changed concurrently. Refresh and try again.' })
+          return
+        }
+
+        try {
+          await writeAudit({
+            actorEmployeeKey: request.auth.user.employeeKey,
+            subjectEmployeeKey: employeeKey,
+            eventType: 'employee_setup_link_issued',
+            outcome: 'success',
+            reasonCode: current.setupTokenHash ? 'setup_link_reissued' : 'setup_link_issued',
+            route: request.path,
+          })
+        } catch {
+          response.status(503).json({ error: 'A new link was generated, but its audit record could not be confirmed. Issue another link only after checking account history.' })
+          return
+        }
+
+        response.json({ employeeKey, setupToken, setupTokenExpiresAt })
+      } catch {
+        response.status(503).json({ error: 'A password setup link could not be issued.' })
+      }
+    })
+
+    router.get('/users/:employeeKey/account-history', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+      const employeeKey = normalizedEmployeeKey(request.params.employeeKey)
+      const paging = pagination(request, response)
+      if (!employeeKey || !paging) {
+        if (!employeeKey) response.status(400).json({ error: 'Invalid employee identifier.' })
+        return
+      }
+      try {
+        const filter = { subjectEmployeeKey: employeeKey, eventType: { $in: EMPLOYEE_ACCOUNT_EVENTS } }
+        const [items, total] = await Promise.all([
+          AuditLog.find(filter)
+            .select(EMPLOYEE_AUDIT_FIELDS)
+            .sort({ occurredAt: -1, _id: -1 })
+            .skip(paging.skip)
+            .limit(paging.limit)
+            .lean(),
+          AuditLog.countDocuments(filter),
+        ])
+        response.json({
+          items: items.map((event) => ({
+            actorEmployeeKey: event.actorEmployeeKey ?? null,
+            eventType: event.eventType,
+            outcome: event.outcome,
+            reasonCode: event.reasonCode,
+            occurredAt: event.occurredAt,
+          })),
+          page: paging.page,
+          limit: paging.limit,
+          total,
+          totalPages: Math.ceil(total / paging.limit),
+        })
+      } catch {
+        response.status(503).json({ error: 'Employee account history is temporarily unavailable.' })
+      }
+    })
+  }
+
+  router.get('/users/:employeeKey/role-assignments', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    try {
+      const userExists = await AppUser.exists({ employeeKey: request.params.employeeKey })
+      if (!userExists) {
+        response.status(404).json({ error: 'Application user not found.' })
+        return
+      }
+      const assignments = await RoleAssignment.find({
+        employeeKey: request.params.employeeKey,
+        status: 'active',
+        revokedAt: null,
+      })
+        .select('roleCode scope grantSource assignedAt expiresAt grantedByEmployeeKey')
+        .sort({ assignedAt: -1, _id: -1 })
+        .lean()
+      response.json({
+        items: assignments.map((assignment) => ({
+          id: assignment._id.toString(),
+          roleCode: assignment.roleCode,
+          scope: assignment.scope,
+          grantSource: assignment.grantSource,
+          assignedAt: assignment.assignedAt,
+          expiresAt: assignment.expiresAt,
+          grantedByEmployeeKey: assignment.grantedByEmployeeKey,
+        })),
+      })
+    } catch {
+      response.status(503).json({ error: 'Role assignments are temporarily unavailable.' })
     }
   })
 
@@ -341,6 +984,14 @@ export function createAdminRouter({ mockAuthEnabled, idleMs, secureCookies = fal
       if (normalizeRoleCode(current.roleCode) === 'super-admin') {
         await auditRoleDenial(request, { reasonCode: 'sole_super_admin_protected', subjectEmployeeKey: current.employeeKey, roleCode: current.roleCode, scope: current.scope })
         response.status(409).json({ error: 'The sole Super Admin cannot be revoked through the application. Contact V-Mart IT for recovery.' })
+        return
+      }
+      if (EMPLOYEE_WORKSPACE_ROLE_CODES.includes(current.roleCode)
+        && current.scope.type === 'self'
+        && current.scope.id === current.employeeKey
+        && await AppUser.exists({ employeeKey: current.employeeKey, status: 'active' })
+        && !await hasEmployeeWorkspaceGrant(current.employeeKey, current._id)) {
+        response.status(409).json({ error: "Cannot revoke the employee's last self-scoped workspace role. Assign another approved employee role first." })
         return
       }
 

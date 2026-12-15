@@ -26,14 +26,20 @@ export async function effectiveGrants(employeeKey, now = new Date()) {
       label: role.label,
       permissions: role.code === 'super-admin'
         ? role.permissions
-        : role.permissions.filter((permission) => !permission.startsWith('platform.')),
+        : role.permissions.filter((permission) => {
+          if (permission.startsWith('platform.')) return false
+          const scopedPermission = permission.match(
+            /^(?:scope\.read|conversion\.(?:assignment|progress)\.read|conversion\.review|training\.reports\.read)\.(store|region|zone|organisation)$/,
+          )
+          return !scopedPermission || scopedPermission[1] === assignment.scope.type
+        }),
       scope: assignment.scope,
       grantSource: assignment.grantSource,
     }]
   })
 }
 
-async function authorizationDenied(request, response, permissionKey, reasonCode = 'permission_missing', scope = {}) {
+async function authorizationDenied(request, response, permissionKey, reasonCode = 'permission_missing', scope = {}, message = 'Access denied.') {
   try {
     await writeAudit({
       actorEmployeeKey: request.auth.user.employeeKey,
@@ -47,15 +53,15 @@ async function authorizationDenied(request, response, permissionKey, reasonCode 
   } catch {
     // The protected operation remains denied if the audit write fails.
   }
-  response.status(403).json({ error: 'Access denied.' })
+  response.status(403).json({ error: message })
 }
 
-export function requirePermission(permissionKey) {
+export function requirePermission(permissionKey, denialMessage = 'Access denied.') {
   return async function permissionGuard(request, response, next) {
     try {
       const grants = await effectiveGrants(request.auth.user.employeeKey)
       if (!grants.some((grant) => grant.permissions.includes(permissionKey))) {
-        await authorizationDenied(request, response, permissionKey)
+        await authorizationDenied(request, response, permissionKey, 'permission_missing', {}, denialMessage)
         return
       }
       request.auth.grants = grants

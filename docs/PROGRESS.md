@@ -1,9 +1,438 @@
 # Project Progress
 
-## Current — Stage 1 Task 1.3B: Local Super Admin transition mechanism
+## Stage 1 Task 1.6A — Employee workflow acceptance (Associate and Floor Manager)
+
+**Status:** Verified for the synthetic employee-facing workflow against the
+isolated database `vmart_digital_ojt_auth_test`, using the isolated backend
+on `http://127.0.0.1:3301` and the Vite frontend on `http://127.0.0.1:5180`.
+Manager L1/L2 review, approvals, and reviewer-side behavior are Stage 1.6B
+and were not tested.
+
+**Submission bug fix — verified.** A rule-created assignment no longer
+fails because its embedded checklist snapshot has no `_id`. Draft saving,
+submission, scoring input, attempt history, and the checklist response use
+the assignment template reference and snapshot configuration. Both
+synthetic employees (17-observation Associate and 26-observation Floor
+Manager) persisted one submitted attempt with the assignment template ID,
+the matching snapshot version, and the correct response count. A second
+submit or draft edit returned `409` and did not create a duplicate attempt.
+
+**Browser acceptance (Microsoft Edge 159 headless, CDP):**
+
+- A fresh Associate cycle (`TEST-ASSOCIATE-STORE-B`) passed 9/9 checks:
+  sign-in, 17-observation checklist, partial draft, draft restoration after
+  logout/sign-in, full submission, read-only submitted state, attempt
+  history with 17 ratings, and both in-app notifications.
+- The existing Associate submission (`TEST-ASSOCIATE-001`) passed the
+  dashboard, restored 17 responses, read-only checklist, history, and
+  notification checks.
+- The Floor Manager workflow (`TEST-FLOOR-MANAGER-001`) passed all checks:
+  the 26-observation checklist, draft save and restore, submission,
+  read-only state, history with 26 ratings, scoped notifications, and
+  mark-as-read. Initial history/notification assertions failed only because
+  the test harness expanded the history card before data settled and
+  expected the wrong synthetic notification title; both were corrected and
+  re-run as passing checks, not product defects.
+- The no-assignment employee (`TEST-ASSOCIATE-EMPTY-001`) passed 5/5
+  checks: dashboard/checklist/history/notification empty states, zero
+  counts, no Super Admin navigation, and clean logout.
+
+**API acceptance: 9/9 checks passed.** These covered standalone login for
+all synthetic accounts, template/reference integrity of persisted attempts,
+rejection of edits after submission, notification privacy and read-state
+idempotency, CSRF enforcement on notification mutations, cross-employee
+notification access returning `404`, empty-employee data isolation, denial
+of Super Admin/reviewer/template/report APIs (`403`), and rejection of
+invalid and expired sessions (`401`).
+
+**Defect fixed:** `frontend/src/components/EmployeeHistory.jsx` rendered the
+pagination controls inside each attempt section and inside the collapsed
+history card. Pagination now renders once, after the assignment list, so it
+is visible even for an assignment without attempts and is not duplicated.
+A static placement regression test (`frontend/test/employeeHistory.test.js`)
+now guards that contract. Single-page history was re-verified in the
+browser; a multi-page dataset was not created (the API pages at 25
+assignments per page).
+
+**Isolation and data handling:** All acceptance data changes were confined
+to `vmart_digital_ojt_auth_test`. Synthetic passwords were reset only for
+the three original synthetic accounts in that database and the login
+throttle record was cleared; no password values were written to project
+files or reports. Two catalog-backed Associate fixtures (store A and store
+B) were added to exercise the store-scoped reviewer mapping, and one
+non-catalog fixture created during an early attempt was removed. The main
+database `vmart_digital_ojt`, real Super Admin/AYUSH accounts, and real
+employee data were not connected to or modified.
+
+The backend test entry point now honors `TEST_MONGODB_URI` and refuses
+non-loopback or `vmart_digital_ojt` targets. The full suite ran against the
+separate `vmart_digital_ojt_auth_test_run` database, so the acceptance
+database was not dropped. No collections were dropped, migrations or seeds
+were not run against the main database, and production configuration was
+not changed.
+
+**Remaining limitation:** Submission reviewer routing is still resolved
+from the approved mock identity catalog. A synthetic employee outside that
+catalog received the intended `503` "reviewer mapping is not configured"
+response. Production reviewer/store mapping remains an uncompleted
+dependency for real-employee rollout and Stage 1.6B review testing.
+
+**Validation:** Backend `npm run check` passed. Backend tests passed
+**102/102** against `vmart_digital_ojt_auth_test_run`. Frontend tests passed
+**6/6** (including the new history pagination placement guard); the
+production build passed; targeted ESLint passed on all changed
+employee-workflow files. Full frontend ESLint still reports **2
+pre-existing errors** in `ChecklistMaster.jsx` and
+`ConversionApprovals.jsx`, which are outside this task and were not
+modified. `git diff --check` passed. The approved observation counts
+(17/26), Always=2/Sometimes=1/Never=0 scale, 80% pass threshold, seven-day
+due date, immutable snapshots, and the seeded
+`scoredObservationCountConfirmed` flag state were left unchanged. The
+isolated seed currently stores that flag as `true` on both templates; no
+template or rule field was updated during acceptance work. Notifications
+remain in-app only.
+
+**Next stage:** Stage 1.6B — manager L1/L2 review and approval workflow.
+
+## Stage 1 Task 1.5 — Rule-driven OJT assignments and employee workspace
+
+**Status:** Implemented and automated-test verified. The missing
+Associate and Floor Manager rule templates were initialized in the
+approved local development database `vmart_digital_ojt` on 15 Dec 2026.
+The existing-assignment migration, recurring job deployment and
+authenticated browser acceptance remain outstanding.
+
+- Added versioned MongoDB rule templates for the existing Associate and
+  Floor Manager checklists. Rule-selected assignments snapshot checklist
+  and scoring configuration so existing cycles are stable.
+- Added initial/refresher cycles, duplicate-cycle prevention, seven
+  calendar-day due dates, approved-Pass refresher eligibility after
+  three calendar months, and month-end-safe date arithmetic.
+- Added Super Admin APIs and UI for rule visibility/status, manual
+  assignment creation, and paginated assignment monitoring. Checklist
+  and due date are derived by the backend from saved designation and the
+  active rule. Super Admin is not granted reviewer permissions.
+- Added a self-scoped employee dashboard, paginated history and
+  paginated in-app notifications. Due-soon notifications use a
+  24-hour window; due-soon and overdue processing is idempotent and
+  notifications are private to the assigned employee.
+- Added a protected manual processing action and an operator command for
+  due refreshers and notifications. No recurring scheduler has been
+  configured.
+- The standalone-MongoDB path does not use transactions or modify
+  `conversion_ojt_submissions`. New rules and notifications use separate
+  collections; assignments/templates gain cycle and configuration
+  snapshots. Existing assignment documents are preserved by the migration
+  except for a generated legacy cycle ID.
+
+**Initialization result:** The guarded initializer reported the
+Associate checklist (`conversion-associate-v1`) and Floor Manager
+checklist (`conversion-floor-manager-v1`) as already existing, created
+the two missing version-1 rules (`conversion-associate` and
+`conversion-floor-manager`), and skipped no entries. Both rules are
+active, map to their matching published checklist, use a seven-calendar-
+day duration and a three-calendar-month refresher interval, and contain
+Always=2, Sometimes=1, Never=0 with an 80% pass percentage.
+
+The existing checklists were not updated or deleted: the initializer
+took its existing-record path for both. Post-run verification confirmed
+2 checklist records with 17 and 26 observations respectively, the
+approved evaluation scale and threshold, and
+`scoredObservationCountConfirmed=false` on both. This operation did not
+change that flag or infer business approval.
+
+Before and after initialization, the assignment count remained 4; all
+4 records still lack cycle IDs. Employee notifications remained at 0.
+Assignment index names and definitions were unchanged. Mongoose
+automatic index creation was disabled for the initializer invocation;
+the explicit checklist/rule index calls did not change the indexes
+already present. No source code, employee account, assignment, or
+notification was changed.
+
+**Assignment-cycle migration — completed locally (2026-12-15):** After
+the fresh preflight confirmed the exact development database
+`vmart_digital_ojt` on a loopback host and matched the four-assignment
+baseline, the guarded migration ran with its explicit confirmation and
+database-name arguments. It backfilled all 4 assignments with stable
+`legacy:<assignment-id>` cycle IDs. Post-migration verification confirmed
+4 records, no missing IDs or duplicate employee/cycle pairs, and the
+expected cycle ID for every original assignment.
+
+The original assignment IDs, employee keys, statuses, checklist
+references, all non-cycle assignment fields, embedded submission/review
+history, scores, remarks and timestamps were unchanged. Both rule
+templates and both checklist templates remain; notifications remain 0.
+Application collection counts were unchanged. The `employeeKey_1`
+unique index was removed only after the unique partial
+`employeeKey_1_cycleId_1` index was verified with ordered keys
+`employeeKey: 1, cycleId: 1` and partial filter
+`{ cycleId: { $type: "string" } }`. No assignment rule-template
+references were populated. The pre/post data comparison was held in
+memory; no snapshot file was saved.
+
+**Remaining limitations:** Real reviewer/store hierarchy is not mapped;
+assignment correction/reissue policy is not implemented; store-scoped
+reports and recurring job deployment are outstanding. Submission still
+requires an authorized reviewer mapping. The old synthetic account still
+needs the self-scoped role repair documented in Stage 1.4B before browser
+login acceptance.
+
+**Validation:** Backend `npm run check` passed; backend tests passed
+**101/101**. The existing authentication/workflow tests use isolated
+`vmart_digital_ojt_auth_test`; migration safeguard tests use in-memory
+collection fakes and do not connect to MongoDB. After migration, backend
+checks passed again and focused migration safeguard tests passed **9/9**;
+`git diff --check` passed. Frontend tests passed
+**5/5**; changed JavaScript/JSX files passed targeted ESLint; and the
+frontend production build passed. The sign-in page rendered at
+`http://127.0.0.1:5178/`, but no account was used and no authenticated
+browser flow was tested.
+
+## Stage 1 Task 1.4 — Super Admin administration interface (partial)
+
+**Status:** A verified first slice is implemented; the full administration
+scope is not complete. The operator reports that standalone login works,
+but no Super Admin browser login was performed in this task.
+
+### Initial audit findings
+
+- Already present: role catalog and protected account search; audited
+  role grants/revocations and L&D permission controls; audit-history API;
+  personal checklist/draft/submission and the reviewer workflow; and
+  organisation/store results APIs.
+- The Super Admin page previously exposed only a role catalog and
+  read-only application-user search/history. The dashboard for learners
+  was not an administrative dashboard; generic navigation entries led to
+  placeholder content.
+- Not present at the time of the initial audit: employee create/edit/
+  activation and secure onboarding; these are now implemented under
+  Stage 1 Task 1.4A. Stage 1 Task 1.5 has since implemented rule-driven
+  assignments, due dates, paginated assignment monitoring, and employee
+  history/notifications. Still missing: authoritative store and
+  reporting-manager data, production reviewer mapping, assignment
+  correction/reissue policy, and recurring scheduled-job deployment.
+- `AppUser` has an employee key (also the standalone login name), display
+  name, designation, account status and authorization version. It has no
+  store/manager fields. The one-time password-setup flow is now recorded
+  in Stage 1 Task 1.4A. `ConversionOjtAssignment` now stores cycle/date/
+  configuration snapshots. Older installations may still have the
+  employee-only unique index and require the separately confirmed
+  cycle-index migration before multiple cycles can be stored.
+
+### Implemented and verified
+
+- Added `GET /api/admin/dashboard`, protected by
+  `platform.role_assignment.manage`. It aggregates real active account
+  counts, assignment states, submitted L1/L2 counts, and the latest
+  approved Pass/Fail outcomes. Associate/Floor Manager designation
+  filtering is validated server-side.
+- The UI labels account counts separately from employees. Employee totals
+  remain unavailable without an authoritative directory; Stage 1.5 now
+  computes overdue status from stored assignment due dates.
+- Added protected `GET /api/admin/users/:employeeKey/role-assignments`
+  with a safe projection. Connected the UI to the existing CSRF-protected
+  self-scope role grant/revoke and L&D permission APIs; Super Admin
+  protections remain in force. Account search returns display name,
+  designation and a linked-identity boolean, never identity links.
+- Added a paginated Audit History page using existing audit records.
+  Added organisation-report filters and CSV download for the existing
+  completed/approved result records; CSV values are quoted and
+  spreadsheet-formula prefixes are neutralized.
+- Super Admin navigation contains working Dashboard, Reports, Employee
+  Management, Audit History and OJT Configuration & Assignments pages.
+  Generic placeholder entries were removed. The OJT page does not grant
+  reviewer authority; real reviewer mapping remains incomplete.
+- The original Stage 1.4 console slice added no permission, dependency or
+  collection. Employee onboarding adds optional AppUser setup-token
+  hash/expiry fields and a sparse unique index; existing records need no
+  backfill. Stage 1.5's separate rule/notification collections and
+  assignment snapshots are described above. Existing standalone
+  MongoDB atomic role-write behavior is unchanged.
+
+### Validation
+
+- Backend `npm run check`: passed.
+- Backend `npm test`: **78 passed, 0 failed** using the isolated
+  `vmart_digital_ojt_auth_test` standalone test database.
+- Frontend `npm test`: **4 passed, 0 failed**.
+- ESLint for all changed frontend files: passed.
+- Frontend production build: passed.
+- Full frontend `npm run lint` still fails on existing effect-pattern
+  errors in unchanged `ChecklistMaster.jsx`, `ConversionApprovals.jsx`,
+  `ConversionDashboard.jsx`, and `MyConversionOjt.jsx`, plus two
+  warnings in `MyConversionOjt.jsx`.
+- No browser Super Admin login was performed for the original Stage 1.4
+  console slice. Stage 1.4B later inspected the application database
+  read-only to diagnose employee role access; no application records
+  were modified. Automated tests use isolated fixtures.
+
+### Remaining critical work and dependencies
+
+- First operator action: repair the older incomplete synthetic account
+  with its matching self-scoped role, then verify employee login,
+  session restoration and role-filtered navigation in a browser.
+- Next recommended implementation: after that verification, continue
+  with authoritative reviewer mapping once V-Mart supplies the approved
+  employee/store/manager source and mapping rules. Stage 1.5 has
+  implemented manual assignments, due dates and assignment monitoring.
+- Before enabling local OJT cycles, explicitly approve and run
+  configuration initialization and (for existing assignments) the
+  cycle-index migration against the exact backed-up database. Configure
+  recurring processing only in the approved deployment environment.
+- Implement correction/reissue history after a business policy is
+  approved, then add store-scoped reporting after authoritative mappings
+  exist. Super Admin visibility must not grant approval authority.
+- V-Mart IT/security must approve the administrator identity and the
+  private channel used to share one-time setup links; provide approved
+  employee/store/manager data and assignment reissue policy; and approve
+  production Super Admin provisioning, backup/recovery, hosting, HTTPS
+  and deployment controls. The current rule templates use a seven-day
+  initial due date and three-month refresher interval.
+- PeopleStrong protocol, trusted identity claims/callback requirements,
+  and production ClickHouse access remain external integration
+  dependencies, but PeopleStrong is not a prerequisite for standalone
+  employee account setup.
+
+## Stage 1 Task 1.4A — Employee Management and secure onboarding
+
+**Status:** Implemented and automated-test verified. Manual browser
+acceptance and approved out-of-band link delivery remain operator tasks.
+
+- Added searchable, paginated account listing with name/identifier search,
+  designation and status filters, detail viewing, and account history.
+- Added Super-Admin-protected account creation, display-name/designation
+  editing, activation/deactivation and setup-link reissue.
+- Added 32-byte random, one-use initial-password tokens; only SHA-256
+  token hashes and 24-hour expiries are stored. Reissue replaces the old
+  token. Successful setup atomically sets the existing scrypt password
+  hash and removes token fields.
+- Setup verification/password endpoints require the trusted frontend
+  origin and use rate limits backed by the existing `login_attempts`
+  collection. Password policy remains 12–1024 characters.
+- Status changes increment the authorization version, attempt to revoke
+  sessions, and are audited. Disabled accounts are rejected by login and
+  session authentication. Self-deactivation and all active Super Admin
+  accounts are protected.
+- Account create, edit, setup-link issue, password setup and activation/
+  deactivation events are audited without passwords or plaintext tokens.
+- Stage 1.4B subsequently corrected the missing-role onboarding gap:
+  supported Associate and Floor Manager accounts now receive their
+  matching self-scoped workspace role during creation. No reviewer
+  authority or organisational scope is added automatically.
+- No separate username, authoritative employee directory, store,
+  reporting manager, email/SMS delivery, PeopleStrong integration or
+  password-reset workflow was invented.
+
+**Data compatibility:** Two optional AppUser fields and a sparse unique
+token-hash index were added. Existing documents require no backfill; no
+new collection or dependency was added. No application-database records
+were modified. Tests used only the isolated
+`vmart_digital_ojt_auth_test` standalone database.
+
+**Validation:** Backend `npm run check` passed; backend tests passed
+**84/84**; frontend tests passed **4/4**; changed-file ESLint passed; and
+the frontend production build passed. No browser account-creation or
+employee password-setup flow was performed, so business-user acceptance
+remains outstanding.
+
+**Manual verification required:** Sign in as the local Super Admin,
+create a synthetic Associate or Floor Manager account, confirm its
+matching self-scoped role is present, copy the one-time setup link, open
+it in a private browser window, set a password, then verify login and
+session restoration. Share setup links only through a V-Mart-approved
+private channel; do not use real employee details until V-Mart approves
+the source and procedure.
+
+## Stage 1 Task 1.4B — Employee login access-denied correction
+
+**Status:** Root cause verified; role assignment and scoped-authorization
+fixes implemented and automated-test verified. The older incomplete
+synthetic account was inspected read-only and requires a one-time
+Super-Admin role grant; browser acceptance remains outstanding.
+
+- Database evidence: the latest synthetic account was active, had a
+  password hash, and had consumed its one-time setup token. Audit records
+  showed password setup and standalone login succeeded, followed by
+  `permission_missing` denials for `profile.read.self` on `/me` and
+  `roles.read.self` on `/access`. No role assignment existed. The login
+  popup was caused by missing permissions after successful authentication,
+  not by an incorrect password or failed session creation.
+- New Associate accounts receive the `associate` role at self scope;
+  Floor Manager accounts receive `floor-manager` at self scope. These
+  are the existing designation mappings. Unsupported designations are
+  rejected rather than being assigned guessed authority.
+- Store-bound permissions are filtered by assignment scope. A
+  self-scoped Floor Manager cannot see or invoke reviewer functions;
+  reviewer access still requires a separately authorized store scope.
+  Active accounts cannot lose their last valid employee workspace role.
+- A legacy account with valid credentials but missing workspace access
+  now receives a safe, actionable message. Existing accounts were not
+  automatically changed or backfilled.
+- Existing incomplete account repair: as Super Admin, open Employee
+  Management, select the account, grant the matching self-scoped role
+  (Associate → `associate`; Floor Manager → `floor-manager`) with an
+  audit reason, then retry using the existing password. Do not grant
+  store/reviewer scope as part of this repair.
+- Verification: backend checks passed; backend tests passed **86/86**
+  against the isolated test database; frontend tests passed **5/5**;
+  targeted ESLint passed; production build passed. The application
+  database inspection was read-only. No Super Admin, mock account, role,
+  or employee record was modified.
+
+**Next:** First perform the one-time role repair and browser login check
+for the older account. After acceptance, proceed to authoritative
+reviewer/store mapping using approved V-Mart data. Stage 1.5 has
+implemented manual assignment and due-date support; its guarded
+configuration initialization and cycle-index migration remain operator
+actions, not yet performed.
+
+## Completed — Stage 1 Task 1.3F: Frontend development server restore
+
+**Status:** The frontend development server is running on the configured
+port and serving the application successfully. Login was not attempted.
+
+- The previous Vite process was PID 20328 in the frontend project,
+  serving port 5173. It had started before the current `.env.local`.
+  Only that verified frontend process was stopped; the backend and
+  unrelated processes were left running.
+- Started the existing frontend script as
+  `npm run dev -- --port 5178` from `D:\vmart_ojt_tool\frontend`.
+  Vite PID 25940 served `http://127.0.0.1:5178/` with HTTP 200.
+- `frontend/.env.local` has `VITE_AUTH_MODE=standalone`;
+  `VITE_API_BASE_URL` is unset, so the development API default remains
+  `http://127.0.0.1:3000`.
+- Backend PID 11372 remained listening on port 3000. The credential-free
+  login preflight returned HTTP 204 with
+  `Access-Control-Allow-Origin: http://127.0.0.1:5178`.
+- No login credentials were submitted. No source files, environment
+  settings or database records were changed; mock authentication remains
+  enabled.
+
+**Handoff note:** At this task's completion, standalone login had not
+been attempted. The operator later reported that login works. It was not
+independently re-tested during Task 1.4; keep mock authentication enabled
+until the operator confirms the account/session behavior.
+
+## Completed — Stage 1 Task 1.3E: Local standalone login CORS
+
+**Status:** The backend CORS origin mismatch was traced to an old backend
+process using its earlier startup configuration. After it exited, the
+current backend accepted the configured frontend origin. The frontend
+availability issue from that check was resolved in Task 1.3F above.
+
+- `backend/.env` had `FRONTEND_ORIGIN=http://127.0.0.1:5178`,
+  `STANDALONE_AUTH_ENABLED=true`, and `MOCK_AUTH_ENABLED=true`.
+- The prior backend listener started before the `.env` update and
+  returned HTTP 403 for the 5178 preflight; the current listener returns
+  HTTP 204 with the matching `Access-Control-Allow-Origin`.
+- No login credentials were submitted and mock authentication was not
+  disabled. The operator reports that the separate local account was
+  created; this task did not inspect the database or verify login.
+
+## Completed — Stage 1 Task 1.3B: Local Super Admin transition mechanism
 
 **Status:** Implemented and verified. This is a local-only transition
-mechanism, not account creation and not production provisioning.
+mechanism, not production provisioning.
 
 ### Implemented
 
@@ -35,12 +464,13 @@ mechanism, not account creation and not production provisioning.
   duplicate and unknown-admin rejection, scrypt verification,
   grant/history/audit and marker creation, standalone login, and
   interrupted completion/retry.
-- The operator command was **not run**. No application-database records,
-  `.env` files, source application behavior, mock-auth setting or
-  existing sessions were changed. No frontend build was needed because
-  no frontend files changed.
+- At the end of Task 1.3B, the operator command had **not yet been run**.
+  No application-database records, `.env` files, source application
+  behavior, mock-auth setting or existing sessions were changed during
+  that task. No frontend build was needed because no frontend files
+  changed.
 
-### Manual steps still required
+### Manual steps pending at the Task 1.3B handoff (historical)
 
 1. Before execution, create and verify a restorable backup of
    `vmart_digital_ojt` using the approved local/IT MongoDB procedure.
@@ -456,7 +886,7 @@ Obtain the listed PeopleStrong, ClickHouse, session/security, role-mapping, and 
 
 Production sign-in remains unavailable. V-Mart IT must provide the approved PeopleStrong protocol/claims/configuration and ClickHouse schema, connectivity, employee status semantics, and sync policy listed in the design document. Mock mode remains disabled unless explicitly enabled locally. Do not proceed to frontend integration or production identity/directory integration in this stage.
 
-## Frontend development authentication integration � 10 Dec 2026
+## Frontend development authentication integration � 10 Dec 2026
 
 - Replaced the client-side role switcher and fabricated frontend user records with a development-only login selector containing only the nine predefined synthetic identity keys and labels implemented by the backend. The shell displays the backend profile and assigned role labels; visible placeholder navigation is filtered by permissions returned from `/api/dev/protected/access`.
 - Added a central cookie-based API client for `POST /api/auth/mock`, `GET /api/dev/protected/me`, `GET /api/dev/protected/access`, and `POST /api/auth/logout`. Session restoration uses the protected profile/access routes; session IDs are never read or stored by frontend code. Logout supplies the CSRF cookie value as `X-CSRF-Token`.

@@ -36,6 +36,7 @@ export default function MyConversionOjt() {
   const [checklist, setChecklist] = useState(null)
   const [responses, setResponses] = useState({})
   const [loading, setLoading] = useState(true)
+  const [notAssigned, setNotAssigned] = useState(false)
   const [saving, setSaving] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -49,22 +50,30 @@ export default function MyConversionOjt() {
     setSaveMessage('')
     setSubmitMessage('')
     setSubmitError('')
+    setNotAssigned(false)
     try {
       const result = await conversionApi.getMyChecklist()
       setChecklist(result)
       setResponses(Object.fromEntries((result.assignment.responses || []).map((response) => [response.itemKey, response])))
     } catch (cause) {
-      setError(cause.message || 'Your Conversion OJT checklist could not be loaded.')
+      if (cause.status === 404) {
+        setNotAssigned(true)
+      } else {
+        setError(cause.message || 'Your Conversion OJT checklist could not be loaded.')
+      }
     } finally {
       setLoading(false)
     }
   }, [])
 
-  useEffect(() => { void loadChecklist() }, [loadChecklist])
+  useEffect(() => {
+    const task = window.setTimeout(() => { void loadChecklist() }, 0)
+    return () => window.clearTimeout(task)
+  }, [loadChecklist])
 
-  const sections = checklist?.template.sections?.length
+  const sections = useMemo(() => checklist?.template.sections?.length
     ? checklist.template.sections
-    : checklist?.template.items?.length ? [{ name: 'Checklist', items: checklist.template.items }] : []
+    : checklist?.template.items?.length ? [{ name: 'Checklist', items: checklist.template.items }] : [], [checklist])
   const questionCount = useMemo(() => sections.reduce((count, section) => count + section.items.length, 0), [sections])
   const ratedCount = useMemo(() => Object.values(responses).filter((response) => response.rating).length, [responses])
   const items = useMemo(() => sections.flatMap((section) => section.items), [sections])
@@ -133,12 +142,14 @@ export default function MyConversionOjt() {
   return <section className="my-conversion-ojt" aria-labelledby="my-conversion-ojt-title" aria-live="polite">
     {loading && <div className="role-catalog-state" role="status">Loading your checklist…</div>}
     {!loading && error && <div className="role-catalog-state role-catalog-error" role="alert"><span>{error}</span><button className="retry-button" onClick={() => void loadChecklist()}>Retry</button></div>}
+    {!loading && !error && notAssigned && <div className="role-catalog-state">No Conversion OJT has been assigned to you yet. Your checklist will appear here once it is created.</div>}
     {!loading && !error && checklist && <>
       <header className="my-ojt-heading">
         <div>
-          <p className="eyebrow">{checklist.template.designation === 'associate' ? 'Associate' : 'Floor Manager'} Conversion OJT</p>
+          <p className="eyebrow">{checklist.template.designation === 'associate' ? 'Associate' : 'Floor Manager'} · {checklist.assignment.assignmentType === 'refresher' ? 'Refresher cycle' : 'Initial cycle'}</p>
           <h2 id="my-conversion-ojt-title">{checklist.template.title}</h2>
           <p className="role-catalog-copy">Select one rating for each observation. Remarks are entered by your L1 or approver and are read-only here. Save your draft to resume later.</p>
+          <p className="role-catalog-copy">Assigned: {checklist.assignment.assignedAt ? new Date(checklist.assignment.assignedAt).toLocaleDateString() : 'Not available'} · Due: {checklist.assignment.dueAt ? new Date(checklist.assignment.dueAt).toLocaleDateString() : 'Not available'}</p>
         </div>
         <span className="ojt-progress">Ratings selected: {ratedCount} of {questionCount}</span>
       </header>
@@ -164,7 +175,7 @@ export default function MyConversionOjt() {
           {submitMessage && <p className="ojt-save-success" role="status">{submitMessage}</p>}
           {submitError && <p className="auth-error" role="alert">{submitError}</p>}
           {submitted && <p className="role-catalog-copy">Submitted and awaiting {checklist.assignment.reviewLevel || 'review'}. This checklist is no longer editable.</p>}
-          {checklist.assignment.status === 'completed' && <p className="role-catalog-copy">Review workflow complete. Final result: <strong>{checklist.assignment.result || 'Pending scoring'}</strong>. Numeric marks are not displayed.</p>}
+          {checklist.assignment.status === 'completed' && <p className="role-catalog-copy">Review workflow complete. Final result: <strong>{checklist.assignment.result || 'Pending scoring'}</strong>{checklist.assignment.assessmentResult && ` · ${checklist.assignment.assessmentResult.percentage}% (${checklist.assignment.assessmentResult.totalMarks}/${checklist.assignment.assessmentResult.maxMarks})`}.</p>}
           {checklist.assignment.status === 'returned' && <div className="auth-error" role="status">
             <strong>Returned for correction.</strong>
             {(checklist.assignment.reviewHistory || []).filter((entry) => entry.decision === 'returned').slice(-1).map((entry) => <p key={`${entry.reviewerEmployeeKey}-${entry.occurredAt}`}>{entry.comment}</p>)}

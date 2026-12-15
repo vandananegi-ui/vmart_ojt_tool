@@ -1,19 +1,25 @@
 // Navigation metadata is presentation only; each item is shown only when the
 // authenticated backend grant contains its required permission.
 export const navigationItems = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', permission: 'profile.read.self' },
+  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', permission: 'profile.read.self', roles: ['associate', 'floor-manager', 'super-admin'] },
   { id: 'my-ojt', label: 'My Conversion OJT', icon: 'fact_check', permission: 'conversion.assignment.read.self' },
-  { id: 'history', label: 'My Assessment History', icon: 'history', permission: 'conversion.assignment.read.self' },
-  { id: 'observe', label: 'Associate Observation', icon: 'supervisor_account', permission: 'conversion.assignment.read.self', roles: ['floor-manager'] },
-  { id: 'employees', label: 'Employees & Assign', icon: 'groups', permission: 'conversion.assignment.read.store' },
+  { id: 'history', label: 'History', icon: 'history', permission: 'conversion.assignment.read.self', roles: ['associate', 'floor-manager'] },
+  { id: 'notifications', label: 'Notifications', icon: 'notifications', permission: 'conversion.assignment.read.self', roles: ['associate', 'floor-manager'] },
+  { id: 'observe', label: 'Associate Observation', icon: 'supervisor_account', permission: 'conversion.assignment.read.self', roles: ['floor-manager'], scopeType: 'store' },
   { id: 'approvals', label: 'Pending Approvals', icon: 'fact_check', permission: 'conversion.review.store' },
   { id: 'store-results', label: 'Store OJT Results', icon: 'analytics', permission: 'conversion.review.store', roles: ['store-manager'] },
-  { id: 'region-report', label: 'Store-wise Report', icon: 'store', permission: 'conversion.progress.read.region' },
-  { id: 'zone-report', label: 'Zone Progress', icon: 'analytics', permission: 'conversion.progress.read.zone' },
   { id: 'checklist', label: 'Checklist Master', icon: 'checklist', permission: 'training.content.manage' },
   { id: 'reports', label: 'Reports & Exports', icon: 'download', permission: 'training.reports.read.organisation' },
-  { id: 'super-admin', label: 'Super Admin', icon: 'admin_panel_settings', permission: 'platform.role_assignment.manage' },
+  { id: 'super-admin', label: 'Employee Management', icon: 'admin_panel_settings', permission: 'platform.role_assignment.manage', roles: ['super-admin'] },
+  { id: 'ojt-admin', label: 'OJT Assignments', icon: 'assignment', permission: 'platform.role_assignment.manage', roles: ['super-admin'] },
+  { id: 'audit-history', label: 'Audit History', icon: 'history', permission: 'platform.audit.read', roles: ['super-admin'] },
 ]
+
+export function getNavigationItems(roles) {
+  return navigationItems.filter((item) => roles.some((role) => role.permissions.includes(item.permission)
+    && (!item.roles || item.roles.includes(role.roleCode))
+    && (!item.scopeType || role.scope?.type === item.scopeType)))
+}
 
 export const developmentIdentities = [
   ['associate-self', 'Synthetic Associate 001', 'Associate'],

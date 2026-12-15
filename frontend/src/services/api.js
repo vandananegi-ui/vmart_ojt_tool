@@ -37,24 +37,79 @@ export const authApi = {
   login: (username, password) => standaloneAuth
     ? request('/api/auth/login', { method: 'POST', body: { username, password } })
     : request('/api/auth/mock', { method: 'POST', body: { identityKey: username } }),
+  verifySetupToken: (token) => request('/api/auth/setup/verify', { method: 'POST', body: { token } }),
+  setInitialPassword: (token, password) => request('/api/auth/setup/password', { method: 'POST', body: { token, password } }),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
 }
 
 export const adminApi = {
+  getDashboard: ({ designation = 'all' } = {}) => {
+    const query = designation === 'all' ? '' : `?designation=${encodeURIComponent(designation)}`
+    return request(`/api/admin/dashboard${query}`)
+  },
   getRoleCatalog: () => request('/api/admin/role-catalog'),
-  searchUsers: ({ search, page = 1, limit = 25 }) => {
-    const query = new URLSearchParams({ search, page: String(page), limit: String(limit) })
+  searchUsers: ({ search = '', designation = '', status = '', page = 1, limit = 25 }) => {
+    const query = new URLSearchParams({ page: String(page), limit: String(limit) })
+    if (search) query.set('search', search)
+    if (designation) query.set('designation', designation)
+    if (status) query.set('status', status)
     return request(`/api/admin/users?${query.toString()}`)
   },
+  createUser: (employee) => request('/api/admin/users', { method: 'POST', body: employee }),
+  getUser: (employeeKey) => request(`/api/admin/users/${encodeURIComponent(employeeKey)}`),
+  updateUser: (employeeKey, details) => request(`/api/admin/users/${encodeURIComponent(employeeKey)}`, { method: 'PUT', body: details }),
+  setUserStatus: (employeeKey, status) => request(`/api/admin/users/${encodeURIComponent(employeeKey)}/status`, { method: 'PUT', body: { status } }),
+  issueSetupLink: (employeeKey) => request(`/api/admin/users/${encodeURIComponent(employeeKey)}/setup-link`, { method: 'POST', body: {} }),
+  getUserAccountHistory: (employeeKey, { page = 1, limit = 25 } = {}) => {
+    const query = new URLSearchParams({ page: String(page), limit: String(limit) })
+    return request(`/api/admin/users/${encodeURIComponent(employeeKey)}/account-history?${query.toString()}`)
+  },
+  getUserRoleAssignments: (employeeKey) => request(`/api/admin/users/${encodeURIComponent(employeeKey)}/role-assignments`),
   getUserRoleHistory: (employeeKey, { page = 1, limit = 25 } = {}) => {
     const query = new URLSearchParams({ page: String(page), limit: String(limit) })
     return request(`/api/admin/users/${encodeURIComponent(employeeKey)}/role-history?${query.toString()}`)
   },
+  grantRole: (assignment) => request('/api/admin/role-assignments', { method: 'POST', body: assignment }),
+  revokeRole: (assignmentId, reason) => request(`/api/admin/role-assignments/${encodeURIComponent(assignmentId)}`, { method: 'DELETE', body: { reason } }),
+  updateTrainingPermissions: (permissions, reason) => request('/api/admin/roles/ld-admin/training-permissions', {
+    method: 'PUT',
+    body: { permissions, reason },
+  }),
+  getAuditHistory: ({ page = 1, limit = 25 } = {}) => {
+    const query = new URLSearchParams({ page: String(page), limit: String(limit) })
+    return request(`/api/admin/audit-history?${query.toString()}`)
+  },
+  getOjtRules: () => request('/api/admin/ojt/rules'),
+  setOjtRuleStatus: (ruleId, active) => request(`/api/admin/ojt/rules/${encodeURIComponent(ruleId)}/status`, {
+    method: 'PUT',
+    body: { active },
+  }),
+  getOjtChecklists: () => request('/api/admin/ojt/checklists'),
+  getOjtAssignments: ({ search = '', designation = '', status = '', page = 1, limit = 50 } = {}) => {
+    const query = new URLSearchParams({ page: String(page), limit: String(limit) })
+    if (search) query.set('search', search)
+    if (designation) query.set('designation', designation)
+    if (status) query.set('status', status)
+    return request(`/api/admin/ojt/assignments?${query.toString()}`)
+  },
+  createOjtAssignment: ({ employeeKey, assignmentType = 'initial', previousAssignmentId }) => request('/api/admin/ojt/assignments', {
+    method: 'POST',
+    body: {
+      employeeKey,
+      assignmentType,
+      ...(previousAssignmentId ? { previousAssignmentId } : {}),
+    },
+  }),
+  runOjtProcessing: () => request('/api/admin/ojt/processing/run', { method: 'POST', body: {} }),
 }
 
 export const conversionApi = {
   getChecklistTemplates: () => request('/api/conversion/checklists'),
   getMyChecklist: () => request('/api/conversion/checklists/mine'),
+  getMyDashboard: () => request('/api/conversion/workspace/dashboard'),
+  getMyHistory: ({ page = 1 } = {}) => request(`/api/conversion/workspace/history?page=${page}`),
+  getMyNotifications: ({ page = 1 } = {}) => request(`/api/conversion/workspace/notifications?page=${page}`),
+  markNotificationRead: (notificationId) => request(`/api/conversion/workspace/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'PUT', body: {} }),
   saveMyChecklistDraft: (responses) => request('/api/conversion/checklists/mine/draft', { method: 'PUT', body: { responses } }),
   submitMyChecklist: (responses) => request('/api/conversion/checklists/mine/submit', { method: 'POST', body: { responses } }),
   getPendingReviews: () => request('/api/conversion/checklists/reviews/mine'),

@@ -15,8 +15,45 @@ import { provisionMockIdentity } from '../dev/mockProvisioning.js'
 const MAX_LOGIN_FAILURES = 5
 const LOGIN_LOCK_MS = 15 * 60 * 1000
 const LOGIN_WINDOW_MS = 30 * 60 * 1000
+const SETUP_IP_ATTEMPT_LIMIT = 30
+const SETUP_TOKEN_ATTEMPT_LIMIT = 8
+const SETUP_ATTEMPT_WINDOW_MS = 15 * 60 * 1000
 const GENERIC_LOGIN_ERROR = 'Sign-in failed. Check your username and password or contact an administrator.'
+const SELF_ACCESS_ERROR = 'Your sign-in succeeded, but this account is missing the access required for the employee workspace. Contact your administrator.'
+const GENERIC_SETUP_ERROR = 'This setup link is invalid, expired, or already used. Request a new link from your administrator.'
 const dummyPasswordHash = hashPassword('not-a-real-user-password')
+
+async function consumeSetupAttempt(key, limit, now) {
+  let attempt = await LoginAttempt.findOne({ key })
+  if (attempt?.expiresAt <= now) {
+    await LoginAttempt.deleteOne({ _id: attempt._id })
+    attempt = null
+  }
+  if (attempt?.lockedUntil && attempt.lockedUntil > now) return false
+
+  attempt = await LoginAttempt.findOneAndUpdate(
+    { key },
+    { $inc: { failures: 1 }, $set: { expiresAt: new Date(now.getTime() + SETUP_ATTEMPT_WINDOW_MS) } },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
+  )
+  if (attempt.failures > limit) {
+    await LoginAttempt.updateOne(
+      { _id: attempt._id },
+      { $set: { lockedUntil: new Date(now.getTime() + SETUP_ATTEMPT_WINDOW_MS) } },
+    )
+    return false
+  }
+  return true
+}
+
+async function allowSetupAttempt(request, tokenHash, now) {
+  const address = request.socket.remoteAddress || 'unknown'
+  const ipKey = hashValue(`employee-setup-ip:${address}`)
+  const tokenKey = hashValue(`employee-setup-token:${tokenHash}`)
+  const ipAllowed = await consumeSetupAttempt(ipKey, SETUP_IP_ATTEMPT_LIMIT, now)
+  const tokenAllowed = await consumeSetupAttempt(tokenKey, SETUP_TOKEN_ATTEMPT_LIMIT, now)
+  return { allowed: ipAllowed && tokenAllowed, tokenKey }
+}
 
 async function failedLogin(key, now) {
   let attempt = await LoginAttempt.findOne({ key })
@@ -192,7 +229,122 @@ export function createAuthRouter({
     router.post('/login', (_request, response) => response.status(404).json({ error: 'Not found.' }))
   }
 
-  router.get('/me', authenticate, requirePermission('profile.read.self'), async (request, response) => {
+  if (standaloneAuthEnabled) {
+    const trustedOrigin = requireTrustedOrigin(frontendOrigin)
+
+    router.post('/setup/verify', trustedOrigin, async (request, response) => {
+      const body = request.body
+      const validShape = body && typeof body === 'object' && !Array.isArray(body)
+        && Object.keys(body).length === 1 && Object.hasOwn(body, 'token')
+      const presentedToken = validShape && typeof body.token === 'string'
+        && /^[A-Za-z0-9_-]{43}$/.test(body.token)
+        ? body.token
+        : null
+      const tokenHash = hashValue(presentedToken || 'invalid-setup-token')
+      const now = new Date()
+      try {
+        const { allowed } = await allowSetupAttempt(request, tokenHash, now)
+        if (!allowed) {
+          response.status(429).json({ error: 'Too many setup attempts. Try again later or request a new link.' })
+          return
+        }
+        if (!presentedToken) {
+          response.status(400).json({ error: GENERIC_SETUP_ERROR })
+          return
+        }
+        const user = await AppUser.findOne({
+          setupTokenHash: tokenHash,
+          setupTokenExpiresAt: { $gt: now },
+          status: 'active',
+          passwordHash: { $exists: false },
+        }).select('_id')
+        if (!user) {
+          response.status(400).json({ error: GENERIC_SETUP_ERROR })
+          return
+        }
+        response.json({ valid: true })
+      } catch {
+        response.status(503).json({ error: 'Password setup is temporarily unavailable.' })
+      }
+    })
+
+    router.post('/setup/password', trustedOrigin, async (request, response) => {
+      const body = request.body
+      const presentedToken = typeof body?.token === 'string'
+        && /^[A-Za-z0-9_-]{43}$/.test(body.token)
+        ? body.token
+        : null
+      const tokenHash = hashValue(presentedToken || 'invalid-setup-token')
+      const now = new Date()
+      try {
+        const { allowed, tokenKey } = await allowSetupAttempt(request, tokenHash, now)
+        if (!allowed) {
+          response.status(429).json({ error: 'Too many setup attempts. Try again later or request a new link.' })
+          return
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)
+          || Object.keys(body).length !== 2
+          || !presentedToken
+          || typeof body.password !== 'string') {
+          response.status(400).json({ error: GENERIC_SETUP_ERROR })
+          return
+        }
+
+        const user = await AppUser.findOne({
+          setupTokenHash: tokenHash,
+          setupTokenExpiresAt: { $gt: now },
+          status: 'active',
+          passwordHash: { $exists: false },
+        }).select('employeeKey')
+        if (!user) {
+          response.status(400).json({ error: GENERIC_SETUP_ERROR })
+          return
+        }
+        if (body.password.length < 12 || body.password.length > 1024) {
+          response.status(400).json({ error: 'Password must be between 12 and 1024 characters.' })
+          return
+        }
+
+        const passwordHash = await hashPassword(body.password)
+        const configured = await AppUser.findOneAndUpdate(
+          {
+            _id: user._id,
+            setupTokenHash: tokenHash,
+            setupTokenExpiresAt: { $gt: new Date() },
+            status: 'active',
+            passwordHash: { $exists: false },
+          },
+          {
+            $set: { passwordHash },
+            $unset: { setupTokenHash: '', setupTokenExpiresAt: '' },
+          },
+          { returnDocument: 'after', runValidators: true },
+        ).select('employeeKey')
+        if (!configured) {
+          response.status(400).json({ error: GENERIC_SETUP_ERROR })
+          return
+        }
+
+        await LoginAttempt.deleteOne({ key: tokenKey })
+        await writeAudit({
+          actorEmployeeKey: configured.employeeKey,
+          subjectEmployeeKey: configured.employeeKey,
+          eventType: 'employee_initial_password_configured',
+          outcome: 'success',
+          reasonCode: 'single_use_setup_link',
+          route: request.path,
+        })
+        response.json({ configured: true })
+      } catch {
+        response.status(503).json({ error: 'Password setup could not be confirmed. Contact your administrator before retrying.' })
+      }
+    })
+  } else {
+    router.post('/setup/verify', (_request, response) => response.status(404).json({ error: 'Not found.' }))
+    router.post('/setup/password', (_request, response) => response.status(404).json({ error: 'Not found.' }))
+  }
+
+  router.get('/me', authenticate, requirePermission('profile.read.self', SELF_ACCESS_ERROR), async (request, response) => {
     try {
       let profile = null
       if (request.auth.session.authenticationMethod === 'development-mock') {
@@ -213,7 +365,7 @@ export function createAuthRouter({
     }
   })
 
-  router.get('/access', authenticate, requirePermission('roles.read.self'), async (request, response) => {
+  router.get('/access', authenticate, requirePermission('roles.read.self', SELF_ACCESS_ERROR), async (request, response) => {
     try {
       const grants = await effectiveGrants(request.auth.user.employeeKey)
       response.json({ roles: grants.map(({ roleCode, label, permissions, scope, grantSource }) => ({ roleCode, label, permissions, scope, grantSource })) })

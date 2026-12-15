@@ -4,6 +4,8 @@ import { createAuthRouter } from './routes/authRoutes.js'
 import { createAdminRouter } from './routes/adminRoutes.js'
 import { createDevelopmentRouter } from './routes/developmentRoutes.js'
 import { createConversionChecklistRouter } from './routes/conversionChecklistRoutes.js'
+import { createConversionWorkspaceRouter } from './routes/conversionWorkspaceRoutes.js'
+import { createOjtAdminRouter } from './routes/ojtAdminRoutes.js'
 import { sanitizeClickHouseStatus } from './services/clickHouseService.js'
 
 export function createApp({
@@ -86,11 +88,24 @@ export function createApp({
 
   app.use('/api/admin', createAdminRouter({
     mockAuthEnabled: mockAuthEnabled || standaloneAuthEnabled,
+    standaloneAuthEnabled,
+    idleMs: sessionIdleMs,
+    secureCookies: secureAuthCookies,
+  }))
+
+  app.use('/api/admin/ojt', createOjtAdminRouter({
+    mockAuthEnabled: mockAuthEnabled || standaloneAuthEnabled,
     idleMs: sessionIdleMs,
     secureCookies: secureAuthCookies,
   }))
 
   app.use('/api/conversion/checklists', createConversionChecklistRouter({
+    mockAuthEnabled: mockAuthEnabled || standaloneAuthEnabled,
+    idleMs: sessionIdleMs,
+    secureCookies: secureAuthCookies,
+  }))
+
+  app.use('/api/conversion/workspace', createConversionWorkspaceRouter({
     mockAuthEnabled: mockAuthEnabled || standaloneAuthEnabled,
     idleMs: sessionIdleMs,
     secureCookies: secureAuthCookies,
