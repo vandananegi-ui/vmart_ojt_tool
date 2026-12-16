@@ -1,13 +1,12 @@
 // Navigation metadata is presentation only; each item is shown only when the
 // authenticated backend grant contains its required permission.
 export const navigationItems = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', permission: 'profile.read.self', roles: ['associate', 'floor-manager', 'super-admin'] },
+  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', permission: 'profile.read.self', roles: ['associate', 'floor-manager', 'store-manager', 'super-admin'] },
   { id: 'my-ojt', label: 'My Conversion OJT', icon: 'fact_check', permission: 'conversion.assignment.read.self' },
   { id: 'history', label: 'History', icon: 'history', permission: 'conversion.assignment.read.self', roles: ['associate', 'floor-manager'] },
   { id: 'notifications', label: 'Notifications', icon: 'notifications', permission: 'conversion.assignment.read.self', roles: ['associate', 'floor-manager'] },
-  { id: 'observe', label: 'Associate Observation', icon: 'supervisor_account', permission: 'conversion.assignment.read.self', roles: ['floor-manager'], scopeType: 'store' },
-  { id: 'approvals', label: 'Pending Approvals', icon: 'fact_check', permission: 'conversion.review.store' },
-  { id: 'store-results', label: 'Store OJT Results', icon: 'analytics', permission: 'conversion.review.store', roles: ['store-manager'] },
+  { id: 'ojt-approvals', label: 'OJT Approvals', icon: 'fact_check', permission: 'conversion.review.store', roles: ['store-manager'] },
+  { id: 'store-results', label: 'Reports', icon: 'analytics', permission: 'conversion.review.store', roles: ['store-manager'] },
   { id: 'checklist', label: 'Checklist Master', icon: 'checklist', permission: 'training.content.manage' },
   { id: 'reports', label: 'Reports & Exports', icon: 'download', permission: 'training.reports.read.organisation' },
   { id: 'super-admin', label: 'Employee Management', icon: 'admin_panel_settings', permission: 'platform.role_assignment.manage', roles: ['super-admin'] },

@@ -168,6 +168,7 @@ export async function provisionMockIdentity(identityKey) {
         status: 'active',
         authorizationVersion: 1,
       },
+      ...(fixture.homeStoreKey ? { $set: { homeStoreKey: fixture.homeStoreKey } } : {}),
     },
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
   )

@@ -33,7 +33,7 @@ function failure(status, reasonCode) {
   return { status, employee: null, eligibility: { eligible: false, reasonCode } }
 }
 
-function normalizeEmployeeCode(value) {
+export function normalizeEmployeeCode(value) {
   if (typeof value !== 'string') return null
   const normalized = value.trim()
   if (!normalized || normalized.length > maxEmployeeCodeLength || /[\u0000-\u001f\u007f]/u.test(normalized)) return null
@@ -44,7 +44,7 @@ function normalizeEmploymentStatus(value) {
   return typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ').toLowerCase() : ''
 }
 
-function evaluateEligibility(value) {
+export function evaluateEligibility(value) {
   const normalized = normalizeEmploymentStatus(value)
   if (eligibleStatuses.has(normalized)) {
     return { eligible: true, reasonCode: normalized === 'active' ? 'active' : 'on_notice_period' }
@@ -55,14 +55,14 @@ function evaluateEligibility(value) {
   return { eligible: false, reasonCode: 'unknown_or_blank_employment_status' }
 }
 
-function normalizeSourceValue(value) {
+export function normalizeSourceValue(value) {
   if (value === null || value === undefined) return null
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value)
   return undefined
 }
 
-function projectEmployee(row) {
+export function projectEmployee(row) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null
   if (normalizeEmployeeCode(normalizeSourceValue(row.EMP_CODE)) === null) return null
 

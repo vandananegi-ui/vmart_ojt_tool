@@ -6,7 +6,7 @@
 **Working approach:** One small, verifiable task at a time\
 **Primary goal:** Deliver a secure, usable first production release as
 soon as realistically possible, without unnecessary complexity.\
-**Last roadmap update:** Stage 1 Task 1.5 — rule-driven OJT assignments and employee workspace
+**Last roadmap update:** Stage 1.7B.6 — Application naming standardized to Conversion OJT
 
 **Standalone release revision:** The first deployment will use
 Super-Admin-managed employee records and manual OJT assignments in
@@ -1374,6 +1374,145 @@ no main-database, real-account, or production changes were made.
 Notifications remain in-app only.
 
 **Next:** Stage 1.6B — manager L1/L2 review and approval acceptance.
+
+## Stage 1 Task 1.6B — Reviewer workspace (synthetic acceptance)
+
+**Status:** Implemented and automated-test verified against the isolated
+`vmart_digital_ojt_auth_test` database. Real-store reviewer rollout is
+blocked by missing real reviewer/store data (see Limitations); this section
+must not be read as real-store readiness.
+
+**Workspace:** Floor Manager navigation exposes **Associate Observations**
+(L1 Associate queue). Store Manager / ASM originally received **Final
+Approvals** and **Floor Manager Reviews**; Stage 1.6C Task 3 superseded this
+with one **OJT Approvals** entry containing two tabs. The generic `Pending
+Approvals` and read-only `Associate Observation` tabs were replaced. A
+single `ConversionApprovals` component serves every queue through a `queue`
+prop.
+
+**Backend:**
+
+- Reviewer queues are listed by the authenticated employee's
+  `currentReviewerEmployeeKey` and optional queue level/designation. Queue
+  listing no longer depends on a store-scoped grant.
+- Review decisions are authorized by the review-chain snapshot recorded with
+  the submitted attempt, the current level, the
+  `conversion.review.store` permission, and the self-review prohibition.
+  Store scope alone cannot authorize a decision, and L2 cannot act before L1
+  because the chain has not advanced.
+- L2 queue items include the L1 reviewer, decision, comment, and timestamp.
+- Reviewer resolution reads `AppUser.homeStoreKey` and active store-scoped
+  role assignments plus active role-definition permissions. Exactly one
+  active reviewer is required per level; missing or ambiguous mappings
+  return no chain and block submission with `503`. Fixture reviewer mapping
+  is used only when development mock authentication is enabled and is never
+  reached under standalone/production authentication.
+- Review approvals/returns are audited (`review_approved`,
+  `review_returned`); denied self-review writes `self_approval_denied`.
+  Existing employee notifications are preserved.
+
+**Acceptance results (automated HTTP):**
+
+| Scenario | Result |
+| --- | --- |
+| 17-observation Associate submission and full L1 observation view | Pass |
+| Assigned Floor Manager sees submission; unassigned Floor Manager gets empty queue and `404` | Pass |
+| L1 approval routes to the correct L2 Store Manager queue | Pass |
+| L2 queue empty and `404` before L1 approval | Pass |
+| Assigned Store Manager final approval completes the assignment | Pass |
+| Employee sees status, feedback, final `Pass`, percentage, and both decisions after re-login | Pass |
+| L1/L2 return requires a comment, creates employee notification, and does not advance | Pass |
+| Self-approval rejected even with reviewer permission and an injected chain step | Pass |
+| Reviewer chain resolves from DB role assignments; ambiguity blocks routing | Pass |
+| Queue and result state survive a fresh sign-in | Pass |
+
+**Defect fixed:** The earlier reviewer queue and review action depended on
+store-scope membership rather than the assigned reviewer identity. The new
+authorization requires the review-chain employee, and the queue filter no
+longer hides chain-assigned reviews behind a store grant.
+
+**Limitations (real-store blockers):**
+
+- Real employees have no `homeStoreKey` account mapping and no real
+  store-scoped Floor Manager / Store Manager role assignments. Real
+  submissions therefore remain blocked with the `503` reviewer-mapping
+  error until an approved store mapping and reviewer directory exist.
+  ClickHouse `L1_CODE` / `L2_CODE` values were not assumed to be employee
+  codes.
+- The main-database Associate template still has
+  `scoredObservationCountConfirmed=false`; final approval remains blocked
+  independently. It was not changed.
+- No browser acceptance of the reviewer workspace was run; UI coverage is
+  limited to the frontend build, navigation tests, and lint.
+
+**Validation:** Backend tests passed **107/107**; the
+authentication/workflow suite passed **80/80** with five new reviewer tests.
+Frontend tests passed **7/7**, the production build passed, targeted ESLint
+passed, `npm run check` passed, and `git diff --check` reported no whitespace
+errors. Full frontend ESLint still reports one pre-existing error in
+`ChecklistMaster.jsx`, which was not modified. Only the isolated acceptance
+database was used; no main-database or real-account changes were made.
+
+**Next:** Stage 1.6C — approve the real employee-to-store and reviewer
+directory mapping, confirm the scored observation count, then run real-store
+acceptance.
+
+## Stage 1.6C Task 3 — Store Manager navigation alignment (synthetic acceptance)
+
+**Status:** Implemented and independently re-verified with automated HTTP
+tests against the isolated `vmart_digital_ojt_auth_test` database. This is
+synthetic acceptance only; real-store rollout remains blocked by missing
+real reviewer/store data.
+
+**Final navigation:**
+
+| Role | Navigation |
+| --- | --- |
+| Associate | Dashboard, My Conversion OJT, History, Notifications |
+| Floor Manager | Dashboard, My Conversion OJT, History, Notifications, Associate Observations (separate L1 Associate queue) |
+| Store Manager / ASM | Dashboard, OJT Approvals, Reports. No personal Conversion OJT checklist. |
+
+**Store Manager corrections:**
+
+- Replaced the separate **Final Approvals** and **Floor Manager Reviews**
+  entries with one **OJT Approvals** entry, and renamed **Store OJT Results**
+  to **Reports**.
+- **OJT Approvals** contains two tabs: **Associate OJT — L2 approval** and
+  **Floor Manager OJT — L1 approval**. Both reuse the existing
+  `ConversionApprovals` queue API; review authorization and chain checks were
+  not changed.
+- Added a Store Manager dashboard that shows the pending count for both
+  queues and states that the role has no personal checklist.
+- The Store Manager role still lacks `conversion.assignment.read.self`, so
+  My Conversion OJT, History, and Notifications remain unavailable. No role
+  definition or permission was changed.
+
+**Independent verification:**
+
+| Check | Result |
+| --- | --- |
+| L1 approval advances to the correct L2 reviewer and queue | Pass |
+| L2 cannot act before L1 (`404`, level remains `L1`) | Pass |
+| L1 return without feedback rejected (`400`); commented return succeeds | Pass |
+| L2 return without feedback rejected (`400`); commented return succeeds and notifies the employee | Pass |
+| Employee sees `completed`, `Pass`, percentage, and both decisions after re-login | Pass |
+| Unassigned reviewer gets an empty queue and `404` | Pass |
+| Self-approval rejected (`403`) and audited | Pass |
+| L2 return allows employee correction and a new L1 attempt | Pass |
+
+**Validation:** Backend `npm test` — **108/108 pass** (authentication/workflow
+suite **81/81**). Frontend `npm test` — **7/7 pass**. Frontend
+`npm run build` passed. Backend `npm run check` passed. Targeted ESLint on
+changed frontend files passed; full ESLint still reports one pre-existing
+error in unmodified `ChecklistMaster.jsx`. `git diff --check` reported no
+whitespace errors. Only the isolated synthetic test database was used; no
+main-database or real-account changes were made. No browser acceptance was
+performed.
+
+**Next:** Stage 1.7 role dashboards (Regional Manager, Zonal Trainer, Admin
+Office) remain out of scope. Real-store acceptance still requires an
+approved employee-to-store mapping, a store-scoped reviewer directory, and
+confirmation of `scoredObservationCountConfirmed`.
 
 ## Completion percentage policy
 

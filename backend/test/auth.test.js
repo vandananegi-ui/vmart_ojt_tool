@@ -30,6 +30,7 @@ import {
   processDueAssignmentNotifications,
   processDueRefreshers,
 } from '../src/services/ojtAssignmentService.js'
+import { resolveReviewChain } from '../src/services/conversionReviewService.js'
 import {
   LOCAL_TRANSITION_KEY,
   performLocalSuperAdminTransition,
@@ -135,6 +136,33 @@ async function createStandaloneUser({ employeeKey = 'EMP-LOGIN-001', password = 
     reason: 'Standalone authentication test fixture.',
   })
   return user
+}
+
+// Seeds an explicit store-scoped reviewer directory without any development
+// mock identity so that reviewer resolution can be exercised against real
+// account and role-assignment records.
+async function seedReviewerDirectory(storeKey) {
+  const reviewers = [['REVIEW-FLOOR-MANAGER-001', 'floor-manager'], ['REVIEW-STORE-MANAGER-001', 'store-manager']]
+  for (const [employeeKey, roleCode] of reviewers) {
+    const role = mockRoleDefinitions.find((definition) => definition.code === roleCode)
+    await RoleDefinition.updateOne({ code: roleCode }, { $setOnInsert: role }, { upsert: true })
+    await AppUser.create({
+      employeeKey,
+      identityLinks: [{ issuer: 'urn:vmart:test-directory', subject: employeeKey }],
+      displayName: `Directory ${role.label}`,
+      designation: role.label,
+      status: 'active',
+    })
+    await RoleAssignment.create({
+      employeeKey,
+      roleCode,
+      scope: { type: 'store', id: storeKey },
+      grantSource: 'explicit-admin',
+      status: 'active',
+      grantedByEmployeeKey: 'TEST-HARNESS',
+      reason: 'Isolated reviewer-directory fixture.',
+    })
+  }
 }
 
 async function createStandaloneAdmin(employeeKey = 'TEST-ADMIN-001') {
@@ -473,6 +501,9 @@ describe('development authentication and authorization foundation', () => {
       assert.equal(access.response.status, 200, `${identityKey} access`)
       assert.deepEqual([...new Set(access.body.roles.map((role) => role.roleCode))], [roleCode])
       if (roleCode === 'floor-manager') {
+        assert.ok(!access.body.roles.some((role) => role.permissions.includes('conversion.review.store')))
+      }
+      if (roleCode === 'store-manager') {
         assert.ok(access.body.roles.some((role) => role.scope.type === 'store' && role.permissions.includes('conversion.review.store')))
       }
     }
@@ -1683,6 +1714,8 @@ describe('development authentication and authorization foundation', () => {
   it('submits a rule-assigned checklist that uses an embedded template snapshot', async () => {
     await initializeOjtConfiguration()
     const employee = await createStandaloneUser({ employeeKey: 'TEST-ASSOCIATE-001' })
+    await AppUser.updateOne({ employeeKey: employee.employeeKey }, { $set: { homeStoreKey: 'TEST-STORE-MAPPED' } })
+    await seedReviewerDirectory('TEST-STORE-MAPPED')
     const assignment = await createOjtAssignment({
       employeeKey: employee.employeeKey,
       actorEmployeeKey: 'TEST-HARNESS',
@@ -1843,7 +1876,7 @@ describe('development authentication and authorization foundation', () => {
     assert.equal(updated.submissionHistory[0].checklistTemplateId.toString(), template._id.toString())
   })
 
-  it('routes an Associate submission through L1 Floor Manager and then L2 Store Manager/ASM', async () => {
+  it('routes an Associate submission directly to Store Manager/ASM at L1 for one approval only and blocks Floor Manager review', async () => {
     const template = await createConversionTemplate('associate')
     const assignment = await ConversionOjtAssignment.create({
       employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
@@ -1856,44 +1889,34 @@ describe('development authentication and authorization foundation', () => {
     assert.equal(submit.response.status, 201)
     let persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
     assert.equal(persisted.currentReviewLevel, 'L1')
-    assert.equal(persisted.currentReviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
+    assert.equal(persisted.currentReviewerEmployeeKey, 'TEST-STORE-MANAGER-NORTH-A')
     assert.deepEqual(persisted.submissionHistory[0].reviewChain.map(({ level, reviewerEmployeeKey }) => ({ level, reviewerEmployeeKey })), [
-      { level: 'L1', reviewerEmployeeKey: 'TEST-FLOOR-MANAGER-001' },
-      { level: 'L2', reviewerEmployeeKey: 'TEST-STORE-MANAGER-NORTH-A' },
+      { level: 'L1', reviewerEmployeeKey: 'TEST-STORE-MANAGER-NORTH-A' },
     ])
 
     const floorManager = await login('floor-manager-self')
-    let pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    const fmPending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    assert.equal(fmPending.response.status, 403)
+    const fmDecision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: floorManager.cookies, method: 'POST', body: { decision: 'approved' },
+    })
+    assert.equal(fmDecision.response.status, 403)
+
+    const storeManager = await login('store-manager-north-a')
+    let pending = await apiRequest('/api/conversion/checklists/reviews/mine?queue=associate-observations', { cookies: storeManager.cookies })
     assert.equal(pending.response.status, 200)
     assert.equal(pending.body.items.length, 1)
     assert.equal(pending.body.items[0].reviewLevel, 'L1')
-    let decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
-      cookies: floorManager.cookies, method: 'POST', body: { decision: 'approved' },
-    })
-    assert.equal(decision.response.status, 200)
-    assert.equal(decision.body.nextReviewLevel, 'L2')
-    persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
-    assert.equal(persisted.status, 'submitted')
-    assert.equal(persisted.currentReviewLevel, 'L2')
-    assert.equal(persisted.currentReviewerEmployeeKey, 'TEST-STORE-MANAGER-NORTH-A')
-    pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
-    assert.equal(pending.body.items.length, 0)
-
-    const storeManager = await login('store-manager-north-a')
-    pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: storeManager.cookies })
-    assert.equal(pending.response.status, 200)
-    assert.equal(pending.body.items.length, 1)
-    assert.equal(pending.body.items[0].reviewLevel, 'L2')
-    decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+    const decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
       cookies: storeManager.cookies, method: 'POST', body: { decision: 'approved' },
     })
     assert.equal(decision.response.status, 200)
     assert.equal(decision.body.status, 'completed')
+    assert.equal(decision.body.nextReviewLevel, null)
     persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
     assert.equal(persisted.status, 'completed')
     assert.equal(persisted.submissionHistory[0].status, 'approved')
     assert.deepEqual(persisted.submissionHistory[0].reviews.map(({ reviewerEmployeeKey, decision: reviewDecision }) => ({ reviewerEmployeeKey, decision: reviewDecision })), [
-      { reviewerEmployeeKey: 'TEST-FLOOR-MANAGER-001', decision: 'approved' },
       { reviewerEmployeeKey: 'TEST-STORE-MANAGER-NORTH-A', decision: 'approved' },
     ])
   })
@@ -1951,8 +1974,8 @@ describe('development authentication and authorization foundation', () => {
       assert.equal(submitted.response.status, 201)
     }
 
-    const floorManager = await login('floor-manager-self')
-    let pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    const storeManager = await login('store-manager-north-a')
+    const pending = await apiRequest('/api/conversion/checklists/reviews/mine?queue=associate-observations', { cookies: storeManager.cookies })
     assert.equal(pending.response.status, 200)
     assert.equal(pending.body.items.length, 2)
     assert.equal(pending.body.items[0].sections[0].items[0].wording, 'Scored observation 1')
@@ -1961,28 +1984,15 @@ describe('development authentication and authorization foundation', () => {
 
     for (const assignment of [associateA, associateB]) {
       const reviewed = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
-        cookies: floorManager.cookies, method: 'POST',
+        cookies: storeManager.cookies, method: 'POST',
         body: { decision: 'approved', remarks: [{ itemKey: 'score-1', comment: 'Observed and reviewed by L1.' }] },
       })
       assert.equal(reviewed.response.status, 200)
-      assert.equal(reviewed.body.status, 'submitted')
-      const interim = await ConversionOjtAssignment.findById(assignment._id).lean()
-      assert.equal(interim.submissionHistory[0].assessmentResult, null)
-      assert.equal(interim.submissionHistory[0].responseSnapshot[0].reviewerRemarks[0].reviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
-    }
-
-    const storeManager = await login('store-manager-north-a')
-    pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: storeManager.cookies })
-    assert.equal(pending.response.status, 200)
-    assert.equal(pending.body.items.length, 2)
-    assert.equal(pending.body.items[0].sections[0].items[0].reviewerRemarks[0].comment, 'Observed and reviewed by L1.')
-    for (const assignment of [associateA, associateB]) {
-      const reviewed = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
-        cookies: storeManager.cookies, method: 'POST', body: { decision: 'approved' },
-      })
-      assert.equal(reviewed.response.status, 200)
+      assert.equal(reviewed.body.status, 'completed')
       assert.equal(Object.hasOwn(reviewed.body, 'totalMarks'), false)
       assert.equal(Object.hasOwn(reviewed.body, 'percentage'), false)
+      const persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
+      assert.equal(persisted.submissionHistory[0].responseSnapshot[0].reviewerRemarks[0].reviewerEmployeeKey, 'TEST-STORE-MANAGER-NORTH-A')
     }
 
     const passed = await ConversionOjtAssignment.findById(associateA._id).lean()
@@ -2007,10 +2017,9 @@ describe('development authentication and authorization foundation', () => {
     assert.equal(storeReport.response.status, 200)
     assert.deepEqual(storeReport.body.items.map((item) => item.outcome).sort(), ['Fail', 'Pass'])
     assert.equal(Object.hasOwn(storeReport.body.items[0], 'percentage'), false)
+    const floorManager = await login('floor-manager-self')
     const observationReport = await apiRequest('/api/conversion/checklists/observations/mine', { cookies: floorManager.cookies })
-    assert.equal(observationReport.response.status, 200)
-    assert.equal(observationReport.body.items.length, 2)
-    assert.ok(observationReport.body.items.every((item) => item.designation === 'associate'))
+    assert.equal(observationReport.response.status, 403)
     const associateStoreReport = await apiRequest('/api/conversion/checklists/reports/store', { cookies: employee.cookies })
     assert.equal(associateStoreReport.response.status, 403)
     const floorManagerOrganisationReport = await apiRequest('/api/conversion/checklists/reports/organisation', { cookies: floorManager.cookies })
@@ -2020,6 +2029,279 @@ describe('development authentication and authorization foundation', () => {
     })
     assert.equal(organisationReport.response.status, 200)
     assert.equal(organisationReport.body.items.length, 2)
+  })
+
+  it('keeps L1 and L2 queues separate, enforces the review-chain reviewer, and preserves state after re-login', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const associate = await login('associate-self')
+    let result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Always' }] },
+    })
+    assert.equal(result.response.status, 201)
+
+    // A Floor Manager cannot access the review queue or act on the submission.
+    const unassignedFloorManager = await login('floor-manager-store-b')
+    result = await apiRequest('/api/conversion/checklists/reviews/mine?queue=associate-observations', {
+      cookies: unassignedFloorManager.cookies,
+    })
+    assert.equal(result.response.status, 403)
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: unassignedFloorManager.cookies, method: 'POST', body: { decision: 'approved' },
+    })
+    assert.equal(result.response.status, 403)
+
+    // A wrong-store Store Manager sees nothing and cannot act on the submission.
+    const wrongStoreManager = await login('store-manager-south-b')
+    result = await apiRequest('/api/conversion/checklists/reviews/mine?queue=associate-observations', { cookies: wrongStoreManager.cookies })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.items.length, 0)
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: wrongStoreManager.cookies, method: 'POST', body: { decision: 'approved' },
+    })
+    assert.equal(result.response.status, 404)
+    assert.equal((await ConversionOjtAssignment.findById(assignment._id).lean()).currentReviewLevel, 'L1')
+
+    // The assigned Store Manager/ASM L1 reviewer sees one submission and completes it in one step.
+    const storeManager = await login('store-manager-north-a')
+    result = await apiRequest('/api/conversion/checklists/reviews/mine?queue=associate-observations', { cookies: storeManager.cookies })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.items.length, 1)
+    assert.equal(result.body.items[0].employeeKey, 'TEST-ASSOCIATE-001')
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: storeManager.cookies, method: 'POST', body: { decision: 'approved', comment: 'L1 approval confirmed.' },
+    })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.status, 'completed')
+    assert.equal(result.body.nextReviewLevel, null)
+
+    // A fresh sign-in keeps the terminal state and exposes the final result.
+    const refreshedAssociate = await login('associate-self')
+    const mine = await apiRequest('/api/conversion/checklists/mine', { cookies: refreshedAssociate.cookies })
+    assert.equal(mine.response.status, 200)
+    assert.equal(mine.body.assignment.status, 'completed')
+    assert.equal(mine.body.assignment.result, 'Pass')
+    assert.equal(mine.body.assignment.assessmentResult.percentage, 100)
+    assert.deepEqual(mine.body.assignment.reviewHistory.map(({ decision }) => decision), ['approved'])
+    const refreshedStoreManager = await login('store-manager-north-a')
+    result = await apiRequest('/api/conversion/checklists/reviews/mine?queue=associate-observations', {
+      cookies: refreshedStoreManager.cookies,
+    })
+    assert.equal(result.body.items.length, 0)
+  })
+
+  it('carries all 17 Associate observations into the L1 reviewer workspace', async () => {
+    const items = Array.from({ length: 17 }, (_, index) => ({
+      itemKey: `observation-${index + 1}`,
+      originalSerial: index + 1,
+      order: index + 1,
+      wording: `Associate observation ${index + 1}`,
+    }))
+    const template = await createConversionTemplate('associate', items)
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const associate = await login('associate-self')
+    const submitted = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies,
+      method: 'POST',
+      body: { responses: items.map(({ itemKey }) => ({ itemKey, rating: 'Always' })) },
+    })
+    assert.equal(submitted.response.status, 201)
+
+    const storeManager = await login('store-manager-north-a')
+    const pending = await apiRequest('/api/conversion/checklists/reviews/mine?queue=associate-observations', {
+      cookies: storeManager.cookies,
+    })
+    assert.equal(pending.response.status, 200)
+    assert.equal(pending.body.items.length, 1)
+    assert.equal(pending.body.items[0].sections.flatMap((section) => section.items).length, 17)
+    const approved = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: storeManager.cookies, method: 'POST', body: { decision: 'approved' },
+    })
+    assert.equal(approved.response.status, 200)
+    assert.equal(approved.body.status, 'completed')
+    assert.equal(approved.body.nextReviewLevel, null)
+  })
+
+  it('records L1 return feedback, notifies the employee, and does not advance to L2', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const associate = await login('associate-self')
+    let result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Never' }] },
+    })
+    assert.equal(result.response.status, 201)
+
+    const storeManager = await login('store-manager-north-a')
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: storeManager.cookies, method: 'POST', body: { decision: 'returned' },
+    })
+    assert.equal(result.response.status, 400)
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: storeManager.cookies, method: 'POST',
+      body: { decision: 'returned', comment: 'Repeat the greeting observation.' },
+    })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.status, 'returned')
+
+    const notification = await EmployeeNotification.findOne({
+      employeeKey: 'TEST-ASSOCIATE-001',
+      type: 'submission_returned',
+    }).lean()
+    assert.ok(notification)
+    assert.equal(notification.relatedAssignmentId.toString(), assignment._id.toString())
+
+    result = await apiRequest('/api/conversion/checklists/reviews/mine?queue=associate-observations', { cookies: storeManager.cookies })
+    assert.equal(result.body.items.length, 0)
+
+    const refreshedAssociate = await login('associate-self')
+    const mine = await apiRequest('/api/conversion/checklists/mine', { cookies: refreshedAssociate.cookies })
+    assert.equal(mine.body.assignment.status, 'returned')
+    assert.equal(mine.body.assignment.reviewHistory[0].comment, 'Repeat the greeting observation.')
+  })
+
+  it('requires feedback when returning at L1 and lets the employee correct and resubmit', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const associate = await login('associate-self')
+    let result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Sometimes' }] },
+    })
+    assert.equal(result.response.status, 201)
+
+    const storeManager = await login('store-manager-north-a')
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: storeManager.cookies, method: 'POST', body: { decision: 'returned' },
+    })
+    assert.equal(result.response.status, 400)
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: storeManager.cookies, method: 'POST',
+      body: { decision: 'returned', comment: 'Approval needs one more coaching round.' },
+    })
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.status, 'returned')
+
+    const returned = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(returned.currentReviewerEmployeeKey, null)
+    assert.equal(returned.submissionHistory[0].status, 'returned')
+    assert.deepEqual(
+      returned.submissionHistory[0].reviews.map(({ reviewerEmployeeKey, decision }) => ({ reviewerEmployeeKey, decision })),
+      [
+        { reviewerEmployeeKey: 'TEST-STORE-MANAGER-NORTH-A', decision: 'returned' },
+      ],
+    )
+    assert.equal(await EmployeeNotification.countDocuments({
+      employeeKey: 'TEST-ASSOCIATE-001', type: 'submission_returned',
+    }), 1)
+
+    const employeeView = await login('associate-self')
+    const mine = await apiRequest('/api/conversion/checklists/mine', { cookies: employeeView.cookies })
+    assert.equal(mine.body.assignment.status, 'returned')
+    assert.deepEqual(mine.body.assignment.reviewHistory.map(({ decision }) => decision), ['returned'])
+
+    result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: employeeView.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Always' }] },
+    })
+    assert.equal(result.response.status, 201)
+    assert.equal(result.body.attemptNumber, 2)
+    const resubmitted = await ConversionOjtAssignment.findById(assignment._id).lean()
+    assert.equal(resubmitted.status, 'submitted')
+    assert.equal(resubmitted.currentReviewLevel, 'L1')
+    assert.equal(resubmitted.currentReviewerEmployeeKey, 'TEST-STORE-MANAGER-NORTH-A')
+    assert.equal(resubmitted.submissionHistory.length, 2)
+  })
+
+  it('rejects self-approval even when the acting employee holds the reviewer permission', async () => {
+    const template = await createConversionTemplate('associate')
+    const assignment = await ConversionOjtAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001', designation: 'associate', checklistTemplateId: template._id,
+      assignedByEmployeeKey: 'SYSTEM:test-fixture',
+    })
+    const associate = await login('associate-self')
+    let result = await apiRequest('/api/conversion/checklists/mine/submit', {
+      cookies: associate.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Always' }] },
+    })
+    assert.equal(result.response.status, 201)
+
+    // Test-only fixture: give the employee a store-scoped review role and a
+    // chain step naming them, then confirm the self-approval guard still wins.
+    await RoleAssignment.create({
+      employeeKey: 'TEST-ASSOCIATE-001',
+      roleCode: 'store-manager',
+      scope: { type: 'store', id: 'TEST-STORE-NORTH-A' },
+      grantSource: 'explicit-admin',
+      status: 'active',
+      grantedByEmployeeKey: 'TEST-HARNESS',
+      reason: 'Self-approval guard test fixture.',
+    })
+    await ConversionOjtAssignment.updateOne({ _id: assignment._id }, {
+      $set: {
+        currentReviewerEmployeeKey: 'TEST-ASSOCIATE-001',
+        'submissionHistory.0.reviewChain.0.reviewerEmployeeKey': 'TEST-ASSOCIATE-001',
+      },
+    })
+
+    result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+      cookies: associate.cookies, method: 'POST', body: { decision: 'approved' },
+    })
+    assert.equal(result.response.status, 403)
+    assert.match(result.body.error, /cannot review your own checklist/)
+    const deniedAudit = await AuditLog.findOne({
+      eventType: 'self_approval_denied',
+      actorEmployeeKey: 'TEST-ASSOCIATE-001',
+    }).lean()
+    assert.ok(deniedAudit)
+  })
+
+  it('resolves reviewer chains from store-scoped role assignments and blocks ambiguous mappings', async () => {
+    await createStandaloneUser({ employeeKey: 'EMP-MAPPED-ASSOC' })
+    await AppUser.updateOne({ employeeKey: 'EMP-MAPPED-ASSOC' }, { $set: { homeStoreKey: 'STORE-MAPPED' } })
+    await seedReviewerDirectory('STORE-MAPPED')
+
+    let chain = await resolveReviewChain({
+      employeeKey: 'EMP-MAPPED-ASSOC', designation: 'associate', mockAuthEnabled: false,
+    })
+    assert.deepEqual(chain, [
+      { level: 'L1', reviewerEmployeeKey: 'REVIEW-STORE-MANAGER-001', storeKey: 'STORE-MAPPED' },
+    ])
+
+    await AppUser.create({
+      employeeKey: 'REVIEW-STORE-MANAGER-002',
+      identityLinks: [{ issuer: 'urn:vmart:test-directory', subject: 'REVIEW-STORE-MANAGER-002' }],
+      displayName: 'Second Directory Store Manager',
+      designation: 'Store Manager / ASM',
+      status: 'active',
+    })
+    await RoleAssignment.create({
+      employeeKey: 'REVIEW-STORE-MANAGER-002',
+      roleCode: 'store-manager',
+      scope: { type: 'store', id: 'STORE-MAPPED' },
+      grantSource: 'explicit-admin',
+      status: 'active',
+      grantedByEmployeeKey: 'TEST-HARNESS',
+      reason: 'Ambiguous reviewer mapping test fixture.',
+    })
+    chain = await resolveReviewChain({
+      employeeKey: 'EMP-MAPPED-ASSOC', designation: 'associate', mockAuthEnabled: false,
+    })
+    assert.equal(chain, null)
+
+    await AppUser.updateOne({ employeeKey: 'EMP-MAPPED-ASSOC' }, { $set: { homeStoreKey: null } })
+    chain = await resolveReviewChain({
+      employeeKey: 'EMP-MAPPED-ASSOC', designation: 'associate', mockAuthEnabled: false,
+    })
+    assert.equal(chain, null)
   })
 
   it('blocks final approval when a template has not confirmed its scored observation count', async () => {
@@ -2043,27 +2325,18 @@ describe('development authentication and authorization foundation', () => {
     })
     assert.equal(submitted.response.status, 201)
 
-    const floorManager = await login('floor-manager-self')
-    const l1Decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
-      cookies: floorManager.cookies,
-      method: 'POST',
-      body: { decision: 'approved' },
-    })
-    assert.equal(l1Decision.response.status, 200)
-    assert.equal(l1Decision.body.nextReviewLevel, 'L2')
-
     const storeManager = await login('store-manager-north-a')
-    const l2Decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
+    const l1Decision = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
       cookies: storeManager.cookies,
       method: 'POST',
       body: { decision: 'approved' },
     })
-    assert.equal(l2Decision.response.status, 409)
-    assert.match(l2Decision.body.error, /complete checklist could not be scored/)
+    assert.equal(l1Decision.response.status, 409)
+    assert.match(l1Decision.body.error, /complete checklist could not be scored/)
 
     const persisted = await ConversionOjtAssignment.findById(assignment._id).lean()
     assert.equal(persisted.status, 'submitted')
-    assert.equal(persisted.currentReviewLevel, 'L2')
+    assert.equal(persisted.currentReviewLevel, 'L1')
     assert.equal(persisted.submissionHistory[0].status, 'submitted')
     assert.equal(persisted.submissionHistory[0].assessmentResult, null)
   })
@@ -2079,15 +2352,15 @@ describe('development authentication and authorization foundation', () => {
       checklistTemplateId: template._id, templateVersion: template.version,
       responseSnapshot: [{ itemKey: 'sample-1', rating: 'Always' }], status: 'submitted',
     })
-    const floorManager = await login('floor-manager-self')
-    const pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    const storeManager = await login('store-manager-north-a')
+    const pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: storeManager.cookies })
     assert.equal(pending.response.status, 200)
     assert.equal(pending.body.items.length, 1)
     assert.equal(pending.body.items[0].attemptNumber, 1)
     const routed = await ConversionOjtAssignment.findById(assignment._id).lean()
     assert.equal(routed.currentReviewLevel, 'L1')
-    assert.equal(routed.currentReviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
-    assert.equal(routed.submissionHistory[0].reviewChain[0].reviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
+    assert.equal(routed.currentReviewerEmployeeKey, 'TEST-STORE-MANAGER-NORTH-A')
+    assert.equal(routed.submissionHistory[0].reviewChain[0].reviewerEmployeeKey, 'TEST-STORE-MANAGER-NORTH-A')
     const retained = await ConversionOjtSubmission.findById(legacy._id).lean()
     assert.equal(retained.status, 'submitted')
     assert.equal(retained.responseSnapshot[0].rating, 'Always')
@@ -2107,13 +2380,13 @@ describe('development authentication and authorization foundation', () => {
         submittedAt: new Date(),
       }],
     })
-    const floorManager = await login('floor-manager-self')
-    const pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: floorManager.cookies })
+    const storeManager = await login('store-manager-north-a')
+    const pending = await apiRequest('/api/conversion/checklists/reviews/mine', { cookies: storeManager.cookies })
     assert.equal(pending.response.status, 200)
     assert.equal(pending.body.items.length, 1)
     const routed = await ConversionOjtAssignment.findById(assignment._id).lean()
     assert.equal(routed.submissionHistory[0].checklistTemplateId.toString(), template._id.toString())
-    assert.equal(routed.submissionHistory[0].reviewChain.length, 2)
+    assert.equal(routed.submissionHistory[0].reviewChain.length, 1)
     assert.equal(routed.currentReviewLevel, 'L1')
   })
 
@@ -2128,13 +2401,13 @@ describe('development authentication and authorization foundation', () => {
       cookies: associate.cookies, method: 'POST', body: { responses: [{ itemKey: 'sample-1', rating: 'Never' }] },
     })
     assert.equal(result.response.status, 201)
-    const floorManager = await login('floor-manager-self')
+    const storeManager = await login('store-manager-north-a')
     result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
-      cookies: floorManager.cookies, method: 'POST', body: { decision: 'returned' },
+      cookies: storeManager.cookies, method: 'POST', body: { decision: 'returned' },
     })
     assert.equal(result.response.status, 400)
     result = await apiRequest(`/api/conversion/checklists/reviews/${assignment._id}`, {
-      cookies: floorManager.cookies, method: 'POST', body: { decision: 'returned', comment: 'Please repeat the customer greeting observation.' },
+      cookies: storeManager.cookies, method: 'POST', body: { decision: 'returned', comment: 'Please repeat the customer greeting observation.' },
     })
     assert.equal(result.response.status, 200)
     assert.equal(result.body.status, 'returned')
@@ -2151,7 +2424,7 @@ describe('development authentication and authorization foundation', () => {
     assert.equal(persisted.submissionHistory.length, 2)
     assert.equal(persisted.submissionHistory[0].reviews[0].comment, 'Please repeat the customer greeting observation.')
     assert.equal(persisted.currentReviewLevel, 'L1')
-    assert.equal(persisted.currentReviewerEmployeeKey, 'TEST-FLOOR-MANAGER-001')
+    assert.equal(persisted.currentReviewerEmployeeKey, 'TEST-STORE-MANAGER-NORTH-A')
   })
 
   it('refuses mock startup in a production environment before attempting any connection', () => {
@@ -2174,7 +2447,7 @@ describe('development authentication and authorization foundation', () => {
     const unsupported = await standaloneRequest('/api/admin/users', {
       cookies: adminSession.cookies,
       method: 'POST',
-      body: { employeeKey: 'EMP-UNMAPPED-001', displayName: 'Unmapped Employee', designation: 'Store Manager / ASM' },
+      body: { employeeKey: 'EMP-UNMAPPED-001', displayName: 'Unmapped Employee', designation: 'Regional Manager' },
     })
     assert.equal(unsupported.response.status, 400)
     assert.equal(await AppUser.countDocuments({ employeeKey: 'EMP-UNMAPPED-001' }), 0)

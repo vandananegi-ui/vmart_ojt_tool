@@ -40,6 +40,25 @@ describe('permission-filtered navigation', () => {
       scope: { type: 'store', id: 'TEST-STORE' },
       permissions: ['conversion.assignment.read.self', 'conversion.review.store'],
     }])
-    assert.deepEqual(storeScopedItems.map(({ id }) => id), ['my-ojt', 'history', 'notifications', 'observe', 'approvals'])
+    assert.deepEqual(storeScopedItems.map(({ id }) => id), ['my-ojt', 'history', 'notifications'])
+  })
+
+  it('shows Store Manager/ASM one OJT Approvals entry, reports, and a dashboard without a personal checklist', () => {
+    const items = getNavigationItems([{
+      roleCode: 'store-manager',
+      scope: { type: 'store', id: 'TEST-STORE' },
+      permissions: [
+        'profile.read.self',
+        'roles.read.self',
+        'scope.read.self',
+        'scope.read.store',
+        'conversion.assignment.read.store',
+        'conversion.review.store',
+      ],
+    }])
+    assert.deepEqual(items.map(({ id }) => id), ['dashboard', 'ojt-approvals', 'store-results'])
+    assert.equal(items.find(({ id }) => id === 'ojt-approvals')?.label, 'OJT Approvals')
+    assert.equal(items.find(({ id }) => id === 'store-results')?.label, 'Reports')
+    assert.equal(items.some(({ id }) => ['my-ojt', 'history', 'notifications'].includes(id)), false)
   })
 })

@@ -91,6 +91,7 @@ export function createApp({
     standaloneAuthEnabled,
     idleMs: sessionIdleMs,
     secureCookies: secureAuthCookies,
+    clickHouseService,
   }))
 
   app.use('/api/admin/ojt', createOjtAdminRouter({

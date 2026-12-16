@@ -101,6 +101,36 @@ export const adminApi = {
     },
   }),
   runOjtProcessing: () => request('/api/admin/ojt/processing/run', { method: 'POST', body: {} }),
+  getDirectoryZones: () => request('/api/admin/directory/zones'),
+  getDirectoryRegions: (zone = '') => {
+    const query = new URLSearchParams()
+    if (zone) query.set('zone', zone)
+    const qs = query.toString()
+    return request(`/api/admin/directory/regions${qs ? `?${qs}` : ''}`)
+  },
+  getDirectoryStores: ({ zone = '', region = '' } = {}) => {
+    const query = new URLSearchParams()
+    if (zone) query.set('zone', zone)
+    if (region) query.set('region', region)
+    const qs = query.toString()
+    return request(`/api/admin/directory/stores${qs ? `?${qs}` : ''}`)
+  },
+  getDirectoryEmployees: ({ zone = '', region = '', storeCode = '', search = '', designation = '', employmentStatus = '', page = 1, limit = 25 } = {}) => {
+    const query = new URLSearchParams({ page: String(page), limit: String(limit) })
+    if (zone) query.set('zone', zone)
+    if (region) query.set('region', region)
+    if (storeCode) query.set('storeCode', storeCode)
+    if (search) query.set('search', search)
+    if (designation) query.set('designation', designation)
+    if (employmentStatus) query.set('employmentStatus', employmentStatus)
+    return request(`/api/admin/directory/employees?${query.toString()}`)
+  },
+  getDirectoryEmployee: (employeeCode) => request(`/api/admin/directory/employees/${encodeURIComponent(employeeCode)}`),
+  getStoreReviewers: (storeCode) => request(`/api/admin/directory/stores/${encodeURIComponent(storeCode)}/reviewers`),
+  assignStoreReviewer: (storeCode, { roleCode, employeeKey, reason }) => request(`/api/admin/directory/stores/${encodeURIComponent(storeCode)}/reviewers`, {
+    method: 'POST',
+    body: { roleCode, employeeKey, reason },
+  }),
 }
 
 export const conversionApi = {
@@ -112,7 +142,7 @@ export const conversionApi = {
   markNotificationRead: (notificationId) => request(`/api/conversion/workspace/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'PUT', body: {} }),
   saveMyChecklistDraft: (responses) => request('/api/conversion/checklists/mine/draft', { method: 'PUT', body: { responses } }),
   submitMyChecklist: (responses) => request('/api/conversion/checklists/mine/submit', { method: 'POST', body: { responses } }),
-  getPendingReviews: () => request('/api/conversion/checklists/reviews/mine'),
+  getPendingReviews: (queue) => request(`/api/conversion/checklists/reviews/mine${queue ? `?queue=${encodeURIComponent(queue)}` : ''}`),
   submitReview: (assignmentId, { decision, comment = '', remarks = [] }) => request(`/api/conversion/checklists/reviews/${encodeURIComponent(assignmentId)}`, { method: 'POST', body: { decision, comment, remarks } }),
   getStoreResults: () => request('/api/conversion/checklists/reports/store'),
   getAssociateObservationResults: () => request('/api/conversion/checklists/observations/mine'),

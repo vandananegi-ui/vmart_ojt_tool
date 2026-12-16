@@ -7,7 +7,6 @@ const assignmentMetrics = [
   ['In progress', 'inProgress'],
   ['Submitted · awaiting review', 'submittedAwaitingReview'],
   ['Awaiting L1 review', 'awaitingL1'],
-  ['Awaiting L2 review', 'awaitingL2'],
   ['Completed', 'completed'],
   ['Passed', 'passed'],
   ['Failed', 'failed'],

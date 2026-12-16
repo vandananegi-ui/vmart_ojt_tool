@@ -11,6 +11,8 @@ import EmployeeHistory from './components/EmployeeHistory'
 import EmployeeNotifications from './components/EmployeeNotifications'
 import OjtAdministration from './components/OjtAdministration'
 import ConversionApprovals from './components/ConversionApprovals'
+import OjtApprovals from './components/OjtApprovals'
+import ReviewerDashboard from './components/ReviewerDashboard'
 import ConversionResultsReport from './components/ConversionResultsReport'
 import EmployeePasswordSetup from './components/EmployeePasswordSetup'
 import './App.css'
@@ -119,6 +121,7 @@ function App() {
   const mockIdentity = session.profile.authenticationMode === 'development-mock'
   const pageContent = page.id === 'dashboard' && roleCodes.has('super-admin') ? <AdminDashboard />
     : page.id === 'dashboard' && learnerDesignation ? <ConversionDashboard designation={learnerDesignation} />
+      : page.id === 'dashboard' && roleCodes.has('store-manager') ? <ReviewerDashboard />
       : page.id === 'super-admin' ? <RoleCatalog />
         : page.id === 'ojt-admin' ? <OjtAdministration />
         : page.id === 'audit-history' ? <AuditHistory />
@@ -126,8 +129,8 @@ function App() {
             : page.id === 'my-ojt' ? <MyConversionOjt />
               : page.id === 'history' ? <EmployeeHistory />
                 : page.id === 'notifications' ? <EmployeeNotifications />
-              : page.id === 'approvals' ? <ConversionApprovals />
-                : page.id === 'observe' ? <ConversionResultsReport mode="observation" />
+              : page.id === 'associate-observations' ? <ConversionApprovals queue="associate-observations" />
+                : page.id === 'ojt-approvals' ? <OjtApprovals />
                   : page.id === 'store-results' ? <ConversionResultsReport mode="store" />
                     : page.id === 'reports' ? <ConversionResultsReport mode="organisation" />
                       : null

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { adminApi } from '../services/api'
+import ClickHouseDirectoryPanel from './ClickHouseDirectoryPanel'
 
 const PAGE_SIZE = 25
 
@@ -428,6 +429,8 @@ export default function UserManagement({ roles = [] }) {
       </button>
     </div>
 
+    <ClickHouseDirectoryPanel onAccountCreated={() => setReloadTick((tick) => tick + 1)} />
+
     {showCreate && <form className="employee-form-panel" onSubmit={createEmployee}>
       <div>
         <h3>Create employee account</h3>
@@ -442,6 +445,7 @@ export default function UserManagement({ roles = [] }) {
         <option value="">Select a supported designation</option>
         <option value="Associate">Associate</option>
         <option value="Floor Manager">Floor Manager</option>
+        <option value="Store Manager / ASM">Store Manager / ASM</option>
       </select>
       {createError && <p className="field-error" role="alert">{createError}</p>}
       <button className="ojt-save-button" type="submit" disabled={createBusy}>{createBusy ? 'Creating account…' : 'Create account and setup link'}</button>

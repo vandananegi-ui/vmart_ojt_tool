@@ -1,15 +1,29 @@
 import { Router } from 'express'
 import mongoose from 'mongoose'
+import AppUser from '../models/AppUser.js'
 import ConversionChecklistTemplate from '../models/ConversionChecklistTemplate.js'
 import ConversionOjtAssignment from '../models/ConversionOjtAssignment.js'
 import ConversionOjtSubmission from '../models/ConversionOjtSubmission.js'
 import { requireAuthentication, requireCsrf } from '../security/authentication.js'
 import { effectiveGrants, requirePermission } from '../security/authorization.js'
-import { requireStoreReviewFor } from '../security/authorization.js'
+import { writeAudit } from '../security/audit.js'
 import { mockIdentityFixtures } from '../dev/roleCatalog.js'
 import { addCalendarMonths, createEmployeeNotification } from '../services/ojtAssignmentService.js'
+import {
+  authorizeReviewStep,
+  resolveReviewChain,
+  reviewProgress,
+  REVIEW_PERMISSION,
+} from '../services/conversionReviewService.js'
 
 const ratings = new Set(['Always', 'Sometimes', 'Never'])
+
+const REVIEW_QUEUES = Object.freeze({
+  'associate-observations': { designation: 'associate', currentReviewLevel: 'L1' },
+  'final-approvals': { designation: 'associate', currentReviewLevel: 'L2' },
+  'floor-manager-reviews': { designation: 'floor_manager', currentReviewLevel: 'L1' },
+})
+
 
 function employeeDesignation(grants) {
   const designations = [...new Set(grants
@@ -85,43 +99,28 @@ function serializeLearnerChecklist({ assignment, template }) {
   }
 }
 
-function buildMockReviewChain(employeeKey, designation) {
-  const employee = Object.values(mockIdentityFixtures).find((identity) => identity.employeeKey === employeeKey)
-  if (!employee?.homeStoreKey) return null
-  const storeManager = Object.values(mockIdentityFixtures).find((identity) => identity.roleCode === 'store-manager'
-    && identity.scope.type === 'store' && identity.scope.id === employee.homeStoreKey)
-  if (!storeManager) return null
-
-  if (designation === 'floor_manager') {
-    return [{ level: 'L1', reviewerEmployeeKey: storeManager.employeeKey, storeKey: employee.homeStoreKey }]
-  }
-  const floorManager = Object.values(mockIdentityFixtures).find((identity) => identity.roleCode === 'floor-manager'
-    && identity.homeStoreKey === employee.homeStoreKey)
-  if (!floorManager) return null
-  return [
-    { level: 'L1', reviewerEmployeeKey: floorManager.employeeKey, storeKey: employee.homeStoreKey },
-    { level: 'L2', reviewerEmployeeKey: storeManager.employeeKey, storeKey: employee.homeStoreKey },
-  ]
+function isDevelopmentMockEmployee(employeeKey) {
+  return Object.values(mockIdentityFixtures).some((identity) => identity.employeeKey === employeeKey)
 }
 
-async function routeLegacyMockSubmissions(storeKeys) {
-  // Compatibility bridge for demo submissions saved before reviewer routing
-  // existed. It is limited to synthetic identities and a single atomic update
-  // per assignment; the legacy submission collection is left untouched.
-  const fixtures = Object.values(mockIdentityFixtures)
-    .filter((identity) => identity.homeStoreKey && storeKeys.includes(identity.homeStoreKey))
-  const employeeKeys = [...new Set(fixtures.map((identity) => identity.employeeKey))]
-  if (!employeeKeys.length) return
-
+async function routeLegacyMockSubmissions() {
+  // Development-only compatibility bridge for synthetic submissions saved
+  // before reviewer routing existed. It is limited to development-mock
+  // identities and never resolves a production reviewer; production
+  // submissions always receive their chain during submission.
   const unrouted = await ConversionOjtAssignment.find({
-    employeeKey: { $in: employeeKeys },
     status: 'submitted',
     currentReviewerEmployeeKey: null,
   }).limit(100).lean()
 
   for (const assignment of unrouted) {
-    const chain = buildMockReviewChain(assignment.employeeKey, assignment.designation)
-    if (!chain?.length || !chain.some((step) => storeKeys.includes(step.storeKey))) continue
+    if (!isDevelopmentMockEmployee(assignment.employeeKey)) continue
+    const chain = await resolveReviewChain({
+      employeeKey: assignment.employeeKey,
+      designation: assignment.designation,
+      mockAuthEnabled: true,
+    })
+    if (!chain?.length) continue
 
     const history = (assignment.submissionHistory || []).map((entry) => ({
       ...entry,
@@ -281,19 +280,18 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
   })
 
   router.get('/reviews/mine', authenticate, requirePermission('conversion.review.store'), async (request, response) => {
+    const queueKey = request.query.queue
+    if (queueKey !== undefined && (typeof queueKey !== 'string' || !Object.hasOwn(REVIEW_QUEUES, queueKey))) {
+      response.status(400).json({ error: 'Unknown review queue.' })
+      return
+    }
+    const queue = queueKey === undefined ? null : REVIEW_QUEUES[queueKey]
     try {
-      const storeKeys = [...new Set((request.auth.grants || [])
-        .filter((grant) => grant.scope.type === 'store' && grant.permissions.includes('conversion.review.store'))
-        .map((grant) => grant.scope.id))]
-      if (!storeKeys.length) {
-        response.json({ items: [] })
-        return
-      }
-      await routeLegacyMockSubmissions(storeKeys)
+      if (mockAuthEnabled) await routeLegacyMockSubmissions()
       const assignments = await ConversionOjtAssignment.find({
         status: 'submitted',
         currentReviewerEmployeeKey: request.auth.user.employeeKey,
-        reviewStoreKey: { $in: storeKeys },
+        ...(queue ? { designation: queue.designation, currentReviewLevel: queue.currentReviewLevel } : {}),
       }).sort({ updatedAt: 1 }).limit(100).lean()
       const templateIds = [...new Set(assignments.map((assignment) => assignment.checklistTemplateId.toString()))]
       const templates = await ConversionChecklistTemplate.find({ _id: { $in: templateIds } })
@@ -314,6 +312,7 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
           templateTitle: template.title,
           attemptNumber: attempt.attemptNumber,
           submittedAt: attempt.submittedAt,
+          reviewChain: reviewProgress(attempt),
           sections: reviewSections(template, attempt.responseSnapshot),
           responses: attempt.responseSnapshot.map(({ itemKey, rating }) => ({
             itemKey, wording: wordingByKey.get(itemKey) ?? 'Checklist observation', rating,
@@ -351,10 +350,22 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
         return
       }
       if (assignment.employeeKey === request.auth.user.employeeKey) {
+        try {
+          await writeAudit({
+            actorEmployeeKey: request.auth.user.employeeKey,
+            subjectEmployeeKey: assignment.employeeKey,
+            eventType: 'self_approval_denied',
+            outcome: 'denied',
+            reasonCode: 'self_review_denied',
+            route: request.path,
+            permissionKey: REVIEW_PERMISSION,
+          })
+        } catch {
+          // The denial still stands if the audit write fails.
+        }
         response.status(403).json({ error: 'You cannot review your own checklist.' })
         return
       }
-      if (!await requireStoreReviewFor(assignment.reviewStoreKey, request, response)) return
 
       const history = assignment.submissionHistory || []
       const latestAttempt = history.at(-1)
@@ -374,8 +385,11 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
         }
         remarkKeys.add(remark.itemKey)
       }
-      const step = latestAttempt.reviewChain?.find((entry) => entry.level === assignment.currentReviewLevel
-        && entry.reviewerEmployeeKey === request.auth.user.employeeKey && entry.status === 'pending')
+      const step = authorizeReviewStep({
+        attempt: latestAttempt,
+        level: assignment.currentReviewLevel,
+        employeeKey: request.auth.user.employeeKey,
+      })
       if (!step) {
         response.status(409).json({ error: 'This review step is no longer pending.' })
         return
@@ -481,6 +495,21 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
       if (!updated) {
         response.status(409).json({ error: 'The review changed while you were acting. Refresh the pending review list.' })
         return
+      }
+      try {
+        await writeAudit({
+          actorEmployeeKey: request.auth.user.employeeKey,
+          subjectEmployeeKey: assignment.employeeKey,
+          eventType: body.decision === 'approved' ? 'review_approved' : 'review_returned',
+          outcome: 'success',
+          reasonCode: `review_${assignment.currentReviewLevel}_${body.decision}`,
+          route: request.path,
+          permissionKey: REVIEW_PERMISSION,
+          scopeType: 'store',
+          scopeId: step.storeKey,
+        })
+      } catch {
+        // The decision is already recorded; audit failure must not reverse it.
       }
       if (body.decision === 'returned') {
         await createEmployeeNotification({
@@ -693,7 +722,11 @@ export function createConversionChecklistRouter({ mockAuthEnabled, idleMs, secur
       const maxLegacyAttempt = legacyAttempts.reduce((max, entry) => Math.max(max, entry.attemptNumber || 0), 0)
       const maxEmbeddedAttempt = existingAttempts.reduce((max, entry) => Math.max(max, entry.attemptNumber || 0), 0)
       const attemptNumber = Math.max(maxLegacyAttempt, maxEmbeddedAttempt) + 1
-      const reviewChain = buildMockReviewChain(request.auth.user.employeeKey, template.designation)
+      const reviewChain = await resolveReviewChain({
+        employeeKey: request.auth.user.employeeKey,
+        designation: template.designation,
+        mockAuthEnabled,
+      })
       if (!reviewChain?.length) {
         response.status(503).json({ error: 'The required reviewer mapping is not configured. Your saved draft is unchanged; contact your administrator before submitting.' })
         return

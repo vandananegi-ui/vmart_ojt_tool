@@ -239,7 +239,7 @@ export function createOjtAdminRouter({ mockAuthEnabled, idleMs, secureCookies = 
           eventKey: `assignment:${assignment._id}:assigned`,
           type: assignment.assignmentType === 'refresher' ? 'refresher_assigned' : 'ojt_assigned',
           title: assignment.assignmentType === 'refresher' ? 'Refresher Conversion OJT assigned' : 'Conversion OJT assigned',
-          message: `Your ${assignment.checklistSnapshot.title} checklist is ready. Check your workspace for the assignment and due date.`,
+          message: 'Your Conversion OJT is ready. Check your workspace for the assignment and due date.',
           relatedAssignmentId: assignment._id,
         })
       } catch {

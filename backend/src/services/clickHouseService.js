@@ -1,4 +1,5 @@
 import { ClickHouseLogLevel, createClient } from '@clickhouse/client'
+import { createClickHouseEmployeeDirectoryService } from './clickHouseEmployeeDirectoryService.js'
 import { createClickHouseEmployeeLookupService } from './clickHouseEmployeeLookupService.js'
 
 const allowedStatuses = new Set(['connected', 'disconnected', 'not_configured'])
@@ -33,11 +34,13 @@ export function createClickHouseService(settings, clientFactory = createClient) 
     log: { level: ClickHouseLogLevel.OFF },
   }) : null
   const employeeLookup = createClickHouseEmployeeLookupService(client)
+  const employeeDirectory = createClickHouseEmployeeDirectoryService(client)
   let status = client ? 'disconnected' : 'not_configured'
   let closing = null
 
   return {
     employeeLookup,
+    employeeDirectory,
     async checkConnection() {
       if (!client) {
         status = 'not_configured'

@@ -1,5 +1,227 @@
 # Project Progress
 
+## Stage 1.7B.6 — Standardize Application Naming to “Conversion OJT”
+
+**Status:** Implemented and verified (`112/112` backend tests passing, `7/7` frontend tests passing, `npm run check` passing, `vite build` passing).
+
+**What was changed:**
+- `backend/src/data/conversionChecklistTemplates.js`: Standardized both Associate and Floor Manager template `title` fields from `'On the Job Checklist-Floor Staff-GUEST Model'` and `'DILO Evaluation Checklist (for the evaluator)'` to `'Conversion OJT'`.
+- `backend/src/routes/ojtAdminRoutes.js`: Updated assignment notification message to `'Your Conversion OJT is ready. Check your workspace for the assignment and due date.'`.
+
+## Stage 1.7B.5 — Fix Store Manager/ASM Account Creation and Role-Based Interface
+
+**Status:** Implemented and verified (`112/112` backend tests passing, `7/7` frontend tests passing, `vite build` passing).
+
+**Root cause & fix:**
+- `backend/src/routes/adminRoutes.js`: `employeeAccessMapping` only mapped `associate` and `floor manager`, and `ensureEmployeeRoleDefinition` required personal checklist permissions (`conversion.assignment.read.self`, `conversion.assignment.submit.self`) that `store-manager` does not hold. Added `store manager`, `store manager / asm`, `store manager/asm`, `asm`, and `assistant store manager` mappings to `store-manager`, and updated `ensureEmployeeRoleDefinition` to validate `store-manager` against `conversion.review.store`. Also restricted store reviewer provisioning (`/directory/stores/:storeCode/reviewers`) to `store-manager` only.
+- `frontend/src/components/UserManagement.jsx` & `frontend/src/components/ClickHouseDirectoryPanel.jsx`: Added `Store Manager / ASM` / `Store Manager` / `ASM` designation options and removed `floor-manager` from the Store Reviewer Provisioning selector.
+
+## Stage 1.7B.3 — Live Browser Acceptance and Pilot Readiness
+
+**Status:** Readiness audit completed (no main-DB or ClickHouse writes performed). **No-Go for controlled store testing** until the main database (`vmart_digital_ojt`) is initialized with the Associate (17-item) and Floor Manager (26-item) templates and rules, `scoredObservationCountConfirmed` is verified/confirmed, and live browser acceptance is completed.
+
+**Key findings:**
+- **Startup & Auth (`backend/.env.example`, `frontend/.env.local`)**: Backend runs on `http://127.0.0.1:3000` (`npm run dev`), frontend runs on `http://127.0.0.1:5173/` (`npm run dev`, `VITE_AUTH_MODE=standalone`).
+- **Scoring & Configuration Audit (`vmart_digital_ojt`)**: Read-only inspection found `conversionchecklisttemplates: []` and `conversionojtruletemplates: []` in `vmart_digital_ojt` (main DB has not been seeded/initialized yet).
+- **Deployment & Scheduled Work**: `backend/scripts/processOjtScheduledWork.js` has an npm script (`process:ojt-scheduled-work`) but no active recurring cron/scheduler configured in the repository.
+
+## Business Requirement Correction — Conversion OJT Approval Hierarchy
+
+**Status:** Implemented and verified against isolated MongoDB test database (`npm test`: 112/112 backend tests passing, 7/7 frontend tests passing, `npm run check` passing, `vite build` passing). Supersedes Stage 1.7B.2.
+
+**What was changed:**
+- **Reviewer provisioning (`backend/src/dev/roleCatalog.js`)**: Removed `conversion.review.store` and `scope.read.store` from `floor-manager` (now self-scoped only). Only `store-manager` (Store Manager / ASM) holds `conversion.review.store`.
+- **Review-chain resolution (`backend/src/services/conversionReviewService.js`)**: Both `associate` and `floor_manager` designations now resolve to a single `L1` step assigned to the store's active `store-manager`. No `L2` step is provisioned or required. Missing or ambiguous `store-manager` mappings block submission safely.
+- **Frontend queues & navigation (`frontend/src/roleConfig.js`, `frontend/src/components/OjtApprovals.jsx`, `frontend/src/components/ReviewerDashboard.jsx`, `frontend/src/components/ConversionApprovals.jsx`, `frontend/src/components/ClickHouseDirectoryPanel.jsx`, `frontend/src/components/AdminDashboard.jsx`)**: Removed Floor Manager reviewer navigation; updated Store Manager/ASM OJT Approvals and Reviewer Dashboard to show both `Associate OJT` (`associate-observations`, L1 approval) and `Floor Manager OJT` (`floor-manager-reviews`, L1 approval) queues; updated directory provisioning copy.
+- **Isolated acceptance tests (`backend/test/auth.test.js`, `frontend/test/navigation.test.js`)**: Updated and verified Associate → Store Manager/ASM (L1), Floor Manager → Store Manager/ASM (L1), Floor Manager blocked (403), wrong-store/inactive/missing/self-approval rejection, return/resubmission, audit history, and 80% Pass/Fail threshold.
+
+## Stage 1.7B.1 — Super Admin Store Reviewer Provisioning
+
+**Status:** Implemented and verified with backend syntax checks, ClickHouse/directory unit tests, frontend tests, and Vite production build. Isolated MongoDB/ClickHouse end-to-end reviewer-provisioning acceptance remains.
+
+**What was implemented:**
+- **Backend Store Reviewer Provisioning APIs (`backend/src/routes/adminRoutes.js`)**:
+  - `GET /api/admin/directory/stores/:storeCode/reviewers` — lists active store-scoped `floor-manager` and `store-manager` assignments for the store.
+  - `POST /api/admin/directory/stores/:storeCode/reviewers` — validates active `AppUser`, ClickHouse store membership (`STORE_CODE === storeCode`), employment eligibility, matching designation (`Floor Manager` or `Store Manager` / `ASM`), and no conflicting active reviewer for that role at that store; sets `AppUser.homeStoreKey`, creates store-scoped `RoleAssignment`, and writes `store_reviewer_provisioned` audit log.
+- **Super Admin UI (`frontend/src/components/ClickHouseDirectoryPanel.jsx`, `frontend/src/services/api.js`)**:
+  - Added Store Reviewer Provisioning panel when a store is selected in the Zone → Region → Store filter.
+
+## Stage 1.7A — ClickHouse Employee Directory and Super Admin Organisation Filters
+
+**Status:** Implemented and verified against real read-only ClickHouse (`connected`, 7 zones) and isolated MongoDB test database (`vmart_digital_ojt_stage17a_test`), plus mocked ClickHouse unit tests, frontend build/tests, and backend syntax checks. Browser acceptance remains.
+
+**Acceptance & hardening findings:**
+- Verified that the earlier `409` (`rule_unavailable`) in the isolated test DB was caused by `initializeOjtConfiguration()` not having been run in that test DB; once initialized, `ojtAssignmentService.js` maps `Associate` → `associate` (`Associate Conversion OJT`, `On the Job Checklist-Floor Staff-GUEST Model`, 17 observations) and `Floor Manager` → `floor_manager` (`DILO Evaluation Checklist (for the evaluator)`, 26 observations) with `cycleId: 'initial'` and a 7-calendar-day `dueAt`. Both titles match the approved workbook templates in `backend/src/data/conversionChecklistTemplates.js`.
+- Updated `ClickHouseDirectoryPanel.jsx` to disable/hide OJT assignment when `accountStatus.passwordSetupPending` is true, displaying `Setup pending` so Super Admin sees why assignment is unavailable before account activation.
+
+**What was implemented:**
+- **Backend ClickHouse Directory Service (`backend/src/services/clickHouseEmployeeDirectoryService.js`)**:
+  - Read-only parameterized queries against `vmart_employee.employee_master` for distinct zones, regions by zone, stores by zone/region, and paginated/searchable employee directory listings.
+  - Preserves existing single-employee lookup and eligibility evaluation in `clickHouseEmployeeLookupService.js`.
+- **Protected Super Admin Directory APIs (`backend/src/routes/adminRoutes.js`)**:
+  - `GET /api/admin/directory/zones`
+  - `GET /api/admin/directory/regions`
+  - `GET /api/admin/directory/stores`
+  - `GET /api/admin/directory/employees` (enriched with MongoDB `AppUser` account status and `ConversionOjtAssignment` status)
+  - `GET /api/admin/directory/employees/:employeeCode`
+  - All endpoints require authentication and `platform.role_assignment.manage`.
+- **Super Admin Employee Management UI (`frontend/src/components/ClickHouseDirectoryPanel.jsx`, `frontend/src/components/UserManagement.jsx`, `frontend/src/services/api.js`)**:
+  - Added cascading **Zone → Region → Store** filters, designation and employment-status filters, employee code/name search, clear filters, and paginated results.
+  - Supports creating an application account (via existing `POST /api/admin/users` + one-time setup link) for eligible, supported designations without auto-assigning OJT.
+  - Supports assigning Conversion OJT (via existing `POST /api/admin/ojt/assignments`) for active accounts without auto-creating accounts.
+
+## Stage 1.6C Task 3 — Store Manager navigation alignment (synthetic acceptance)
+
+**Status:** Navigation corrected and the Stage 1.6C workflow independently
+re-verified with automated HTTP tests against the isolated
+`vmart_digital_ojt_auth_test` database. Synthetic acceptance only; real-store
+rollout remains blocked (see below).
+
+**Final role navigation:**
+
+| Role | Navigation |
+| --- | --- |
+| Associate | Dashboard, My Conversion OJT, History, Notifications |
+| Floor Manager | Dashboard, My Conversion OJT, History, Notifications, Associate Observations (L1 Associate review, separate from the personal checklist) |
+| Store Manager / ASM | Dashboard, OJT Approvals, Reports. No My Conversion OJT and no personal checklist. |
+
+**Store Manager corrections:**
+
+- The separate **Final Approvals** and **Floor Manager Reviews** entries were
+  replaced by one **OJT Approvals** entry. **Store OJT Results** was renamed
+  to **Reports** for this role.
+- The OJT Approvals page contains two clearly separated tabs:
+  1. **Associate OJT — L2 approval**
+  2. **Floor Manager OJT — L1 approval**
+  The tabs reuse the existing `ConversionApprovals` component and its queue
+  API; no reviewer authorization was changed.
+- A Store Manager dashboard was added so the new Dashboard entry is not
+  empty. It shows the pending count for both approval queues and states that
+  the role has no personal Conversion OJT checklist.
+- The Store Manager role still lacks `conversion.assignment.read.self`, so
+  My Conversion OJT, History, and Notifications remain unavailable. The
+  backend role definition and permissions were not changed.
+
+**Independent verification of Stage 1.6C behavior:**
+
+| Check | Evidence | Result |
+| --- | --- | --- |
+| L1 approval advances to the correct L2 reviewer | After the Floor Manager approves, `currentReviewerEmployeeKey` becomes `TEST-STORE-MANAGER-NORTH-A`; the L2 queue contains the submission with the L1 decision | Pass |
+| L2 cannot act before L1 | L2 queue is empty before L1; direct L2 approval returns `404`; the level remains `L1` | Pass |
+| L1 and L2 returns require feedback | Blank return at L1 returns `400`; blank return at L2 returns `400`; commented returns succeed at both levels | Pass |
+| Employee sees the final result after approval and re-login | Fresh sign-in shows `completed`, `Pass`, `100%`, and both review decisions | Pass |
+| Cross-employee access rejected | Unassigned Floor Manager gets an empty queue and `404`; L2 queue excludes unassigned submissions | Pass |
+| Self-approval rejected | Employee with an injected chain step and reviewer permission receives `403`; `self_approval_denied` is audited | Pass |
+| Return and resubmission | L2 return records both decisions, notifies the employee, clears the reviewer, and allows a new L1 attempt | Pass |
+
+**Validation commands and results:**
+
+- Backend: `npm test` in `backend/` with
+  `TEST_MONGODB_URI` pointed at the isolated database — **108/108 pass**
+  (authentication/workflow suite **81/81**).
+- Frontend: `npm test` in `frontend/` — **7/7 pass**, including the new
+  Store Manager navigation contract.
+- Frontend build: `npm run build` — pass.
+- Backend check: `npm run check` — pass.
+- Targeted ESLint on changed frontend files — pass. Full frontend ESLint
+  still reports one pre-existing error in `ChecklistMaster.jsx`, which was
+  not modified.
+- `git diff --check` — no whitespace errors (Git CRLF conversion warnings
+  only).
+
+No browser acceptance was performed for this task. No main-database records,
+real employee accounts, assignments, roles, reviewer mappings, templates, or
+scoring flags were changed; only the isolated synthetic test database was
+written to.
+
+**Remaining real-store blockers:** real employees still have no
+`homeStoreKey` mapping and no real store-scoped Floor Manager / Store Manager
+role assignments, so reviewer resolution returns no chain and real
+submissions stay blocked with `503`. The main-database Associate template
+also still has `scoredObservationCountConfirmed=false`, which independently
+blocks final approval. Neither was changed.
+
+## Stage 1 Task 1.6B — Reviewer workspace (synthetic acceptance)
+
+**Status:** Implemented and verified with automated HTTP integration tests
+against the isolated `vmart_digital_ojt_auth_test` database. This is
+synthetic acceptance only. The real-store reviewer workflow remains
+blocked by missing real reviewer/store data (see Limitations).
+
+**Workspace changes:**
+
+- Floor Manager navigation exposes **Associate Observations** (the L1
+  Associate queue). Store Manager / ASM originally received **Final
+  Approvals** and **Floor Manager Reviews**; this was superseded by Stage
+  1.6C Task 3, which merged both into one **OJT Approvals** entry with two
+  tabs. The generic **Pending Approvals** tab and the read-only **Associate
+  Observation** results tab were removed. One `ConversionApprovals`
+  component serves all queues through a `queue` prop, so no duplicate
+  reviewer component was added.
+- `GET /api/conversion/checklists/reviews/mine?queue=...` filters by the
+  authenticated reviewer recorded in the submission's review chain and the
+  current review level. It no longer requires a store-scoped grant to list
+  the queue.
+- `POST /api/conversion/checklists/reviews/:assignmentId` authorizes against
+  the review-chain snapshot recorded with the attempt: the acting employee
+  must be the pending reviewer at the current level and hold
+  `conversion.review.store`. Store scope alone is no longer sufficient, and
+  self-review is rejected and audited.
+- The L2 queue item now includes the chain progress (L1 reviewer, decision,
+  comment, timestamp), so the final approver sees the L1 outcome before
+  acting. Per-observation remarks remain visible.
+- Reviewer resolution now reads `AppUser.homeStoreKey` plus active
+  store-scoped `RoleAssignment` records and active `RoleDefinition`
+  permissions. A store must resolve to exactly one active reviewer per
+  level; missing or ambiguous mappings return no chain, and submission stays
+  blocked with `503`. The development fixture fallback is used only when
+  development mock authentication is enabled; standalone/production
+  authentication never uses fixture reviewer mapping.
+- Review decisions write `review_approved` / `review_returned` audit events;
+  the existing employee notifications for submission, return, approval,
+  result, and refresher eligibility are preserved.
+
+**Required behavior verified (automated HTTP tests):**
+
+| Scenario | Evidence | Result |
+| --- | --- | --- |
+| Associate submits a 17-observation checklist | All 17 items accepted; L1 queue exposes all 17 observations | Pass |
+| Assigned Floor Manager sees the submission | L1 queue returns exactly the assigned employee's submission | Pass |
+| Unassigned Floor Manager is isolated | Empty queue and `404` on review attempt | Pass |
+| L1 approval routes to the correct Store Manager L2 queue | Chain advances to `L2`; L2 queue contains the submission | Pass |
+| L2 cannot approve before L1 | L2 queue empty; direct L2 approval returns `404`; level remains `L1` | Pass |
+| Assigned Store Manager approves | Status becomes `completed`; review history contains L1 then L2 | Pass |
+| Employee result | Final status, `Pass`, percentage, and both decisions visible after re-login | Pass |
+| L1 return feedback and notification | Blank return `400`; commented return succeeds; `submission_returned` notification created; L2 queue stays empty | Pass |
+| Self-approval rejected | Employee given a review role and a self-named chain step still gets `403`; `self_approval_denied` audit written | Pass |
+| Chain resolution from real records | DB-backed chain resolved from store-scoped roles; ambiguous mapping returns no chain | Pass |
+| Refresh / re-login state | Reviewer queues and employee result unchanged after a fresh sign-in | Pass |
+
+**Validation:** Backend tests passed **107/107** in total; the
+authentication/workflow suite passed **80/80**, including five new
+reviewer-workspace tests. Frontend tests passed **7/7**, the Vite production
+build passed, targeted ESLint on all changed files passed, backend
+`npm run check` passed, and `git diff --check` reported no whitespace errors
+(only Git CRLF conversion warnings). Full frontend ESLint still reports one
+pre-existing error in `ChecklistMaster.jsx`, which was not modified. Tests ran only against the isolated
+acceptance database. No main-database records, real employee accounts,
+templates, scoring flags, reviewer mappings, or assignments were changed.
+
+**Limitations and real-store blockers:**
+
+- Real employee accounts have no `homeStoreKey` mapping, and no real
+  store-scoped Floor Manager / Store Manager role assignments exist in the
+  main database. Reviewer resolution therefore returns no chain and real
+  employee submissions stay blocked with `503`. An approved
+  employee-to-store mapping and an explicit store-scoped reviewer directory
+  are required before real-store rollout. ClickHouse `L1_CODE` / `L2_CODE`
+  values were not assumed to be employee codes.
+- The main-database Associate template still has
+  `scoredObservationCountConfirmed=false`, so final approval remains blocked
+  independently even after reviewer mapping exists. This was not changed.
+- No browser acceptance of the reviewer workspace was performed in this
+  task; the UI was verified by frontend build, navigation tests, and lint.
+
 ## Stage 1 Task 1.6A — Employee workflow acceptance (Associate and Floor Manager)
 
 **Status:** Verified for the synthetic employee-facing workflow against the

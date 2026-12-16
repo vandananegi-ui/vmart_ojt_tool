@@ -58,6 +58,11 @@ function employeeAccessMapping(designation) {
   const mapping = {
     associate: { roleCode: 'associate', designation: 'Associate' },
     'floor manager': { roleCode: 'floor-manager', designation: 'Floor Manager' },
+    'store manager': { roleCode: 'store-manager', designation: 'Store Manager / ASM' },
+    'store manager / asm': { roleCode: 'store-manager', designation: 'Store Manager / ASM' },
+    'store manager/asm': { roleCode: 'store-manager', designation: 'Store Manager / ASM' },
+    asm: { roleCode: 'store-manager', designation: 'Store Manager / ASM' },
+    'assistant store manager': { roleCode: 'store-manager', designation: 'Store Manager / ASM' },
   }[normalized]
   if (!mapping) return null
   const roleDefinition = mockRoleDefinitions.find((role) => role.code === mapping.roleCode)
@@ -71,12 +76,14 @@ async function ensureEmployeeRoleDefinition(mapping) {
     { upsert: true },
   )
   const role = await RoleDefinition.findOne({ code: mapping.roleCode, active: true }).lean()
-  if (!role
-    || !role.scopeTypes.includes('self')
-    || !REQUIRED_EMPLOYEE_WORKSPACE_PERMISSIONS.every((permission) => role.permissions.includes(permission))) {
-    return null
+  if (!role || !role.scopeTypes.includes('self')) return null
+  if (mapping.roleCode === 'store-manager') {
+    const requiredReviewerPerms = ['profile.read.self', 'roles.read.self', 'scope.read.self', 'conversion.review.store']
+    return requiredReviewerPerms.every((permission) => role.permissions.includes(permission)) ? role : null
   }
-  return role
+  return REQUIRED_EMPLOYEE_WORKSPACE_PERMISSIONS.every((permission) => role.permissions.includes(permission))
+    ? role
+    : null
 }
 
 async function hasEmployeeWorkspaceGrant(employeeKey, excludedAssignmentId, now = new Date()) {
@@ -232,7 +239,7 @@ function safeAssignmentEvent(event) {
   }
 }
 
-export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = false, idleMs, secureCookies = false }) {
+export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = false, idleMs, secureCookies = false, clickHouseService = null }) {
   const router = Router()
   const authenticate = requireAuthentication({ enabled: mockAuthEnabled, idleMs, secureCookies })
 
@@ -369,7 +376,7 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
 
       const accessMapping = employeeAccessMapping(body.designation)
       if (!accessMapping) {
-        response.status(400).json({ error: 'Employee onboarding currently supports only Associate and Floor Manager designations.' })
+        response.status(400).json({ error: 'Employee onboarding supports Associate, Floor Manager, Store Manager, and ASM designations.' })
         return
       }
 
@@ -1211,6 +1218,292 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
       })
     } catch {
       response.status(503).json({ error: 'Audit history is temporarily unavailable.' })
+    }
+  })
+
+  async function enrichDirectoryEmployees(employees) {
+    const empCodes = employees.map((item) => item.EMP_CODE).filter(Boolean)
+    if (empCodes.length === 0) return []
+
+    const [users, assignments] = await Promise.all([
+      AppUser.find({ employeeKey: { $in: empCodes } })
+        .select('employeeKey active passwordSetupCompletedAt designation')
+        .lean(),
+      ConversionOjtAssignment.find({ employeeKey: { $in: empCodes } })
+        .select('employeeKey checklistCode checklistName status cycleId dueDate assignedAt')
+        .sort({ assignedAt: -1 })
+        .lean(),
+    ])
+
+    const userByKey = new Map(users.map((user) => [user.employeeKey, user]))
+    const assignmentByKey = new Map()
+    for (const assignment of assignments) {
+      if (!assignmentByKey.has(assignment.employeeKey)) {
+        assignmentByKey.set(assignment.employeeKey, assignment)
+      }
+    }
+
+    return employees.map((emp) => {
+      const user = userByKey.get(emp.EMP_CODE) || null
+      const assignment = assignmentByKey.get(emp.EMP_CODE) || null
+      const mapping = employeeAccessMapping(emp.DESIGNATION_NAME)
+      return {
+        ...emp,
+        provisionableRole: mapping ? { roleCode: mapping.roleCode, designation: mapping.designation } : null,
+        accountStatus: user
+          ? {
+              exists: true,
+              active: Boolean(user.active),
+              passwordSetupPending: !user.passwordSetupCompletedAt,
+              employeeKey: user.employeeKey,
+              designation: user.designation,
+            }
+          : { exists: false, active: false, passwordSetupPending: false, employeeKey: null, designation: null },
+        ojtAssignmentStatus: assignment
+          ? {
+              exists: true,
+              assignmentId: assignment._id,
+              checklistCode: assignment.checklistCode,
+              checklistName: assignment.checklistName,
+              status: assignment.status,
+              cycleId: assignment.cycleId,
+              dueDate: assignment.dueDate,
+              assignedAt: assignment.assignedAt,
+            }
+          : { exists: false, assignmentId: null, checklistCode: null, checklistName: null, status: null, cycleId: null, dueDate: null, assignedAt: null },
+      }
+    })
+  }
+
+  router.get('/directory/zones', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (_request, response) => {
+    if (!clickHouseService?.employeeDirectory) {
+      response.status(503).json({ error: 'Employee directory service is not configured.' })
+      return
+    }
+    const result = await clickHouseService.employeeDirectory.listZones()
+    if (result.status !== 'ok') {
+      response.status(503).json({ error: 'ClickHouse employee directory is temporarily unavailable.' })
+      return
+    }
+    response.json({ zones: result.zones })
+  })
+
+  router.get('/directory/regions', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    if (!clickHouseService?.employeeDirectory) {
+      response.status(503).json({ error: 'Employee directory service is not configured.' })
+      return
+    }
+    const zone = typeof request.query.zone === 'string' ? request.query.zone : ''
+    const result = await clickHouseService.employeeDirectory.listRegions(zone)
+    if (result.status !== 'ok') {
+      response.status(503).json({ error: 'ClickHouse employee directory is temporarily unavailable.' })
+      return
+    }
+    response.json({ regions: result.regions })
+  })
+
+  router.get('/directory/stores', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    if (!clickHouseService?.employeeDirectory) {
+      response.status(503).json({ error: 'Employee directory service is not configured.' })
+      return
+    }
+    const zone = typeof request.query.zone === 'string' ? request.query.zone : ''
+    const region = typeof request.query.region === 'string' ? request.query.region : ''
+    const result = await clickHouseService.employeeDirectory.listStores({ zone, region })
+    if (result.status !== 'ok') {
+      response.status(503).json({ error: 'ClickHouse employee directory is temporarily unavailable.' })
+      return
+    }
+    response.json({ stores: result.stores })
+  })
+
+  router.get('/directory/employees', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    if (!clickHouseService?.employeeDirectory) {
+      response.status(503).json({ error: 'Employee directory service is not configured.' })
+      return
+    }
+    try {
+      const result = await clickHouseService.employeeDirectory.listEmployees({
+        zone: typeof request.query.zone === 'string' ? request.query.zone : '',
+        region: typeof request.query.region === 'string' ? request.query.region : '',
+        storeCode: typeof request.query.storeCode === 'string' ? request.query.storeCode : '',
+        search: typeof request.query.search === 'string' ? request.query.search : '',
+        designation: typeof request.query.designation === 'string' ? request.query.designation : '',
+        employmentStatus: typeof request.query.employmentStatus === 'string' ? request.query.employmentStatus : '',
+        page: request.query.page,
+        limit: request.query.limit,
+      })
+      if (result.status !== 'ok') {
+        response.status(503).json({ error: 'ClickHouse employee directory is temporarily unavailable.' })
+        return
+      }
+      const items = await enrichDirectoryEmployees(result.employees)
+      response.json({ items, pagination: result.pagination })
+    } catch {
+      response.status(503).json({ error: 'Employee directory is temporarily unavailable.' })
+    }
+  })
+
+  router.get('/directory/employees/:employeeCode', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    if (!clickHouseService?.employeeLookup) {
+      response.status(503).json({ error: 'Employee directory service is not configured.' })
+      return
+    }
+    try {
+      const lookup = await clickHouseService.employeeLookup.lookupByEmployeeCode(request.params.employeeCode)
+      if (lookup.status === 'invalid_employee_code') {
+        response.status(400).json({ error: 'Employee code is invalid.' })
+        return
+      }
+      if (lookup.status === 'not_found') {
+        response.status(404).json({ error: 'Employee not found in ClickHouse directory.' })
+        return
+      }
+      if (lookup.status === 'duplicate_records') {
+        response.status(409).json({ error: 'Multiple employee records found for this employee code.' })
+        return
+      }
+      if (lookup.status !== 'found' || !lookup.employee) {
+        response.status(503).json({ error: 'ClickHouse employee directory is temporarily unavailable.' })
+        return
+      }
+      const [item] = await enrichDirectoryEmployees([{ ...lookup.employee, eligibility: lookup.eligibility }])
+      response.json({ employee: item })
+    } catch {
+      response.status(503).json({ error: 'Employee directory is temporarily unavailable.' })
+    }
+  })
+
+  router.get('/directory/stores/:storeCode/reviewers', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    const storeCode = typeof request.params.storeCode === 'string' ? request.params.storeCode.trim() : ''
+    if (!storeCode) {
+      response.status(400).json({ error: 'Store code is required.' })
+      return
+    }
+    try {
+      const assignments = await RoleAssignment.find({
+        roleCode: 'store-manager',
+        status: 'active',
+        'scope.type': 'store',
+        'scope.id': storeCode,
+      }).lean()
+      const employeeKeys = [...new Set(assignments.map((a) => a.employeeKey))]
+      const users = employeeKeys.length
+        ? await AppUser.find({ employeeKey: { $in: employeeKeys } })
+          .select('employeeKey displayName designation status homeStoreKey')
+          .lean()
+        : []
+      const userByKey = new Map(users.map((u) => [u.employeeKey, u]))
+      response.json({
+        storeCode,
+        reviewers: assignments.map((a) => ({
+          id: a._id,
+          roleCode: a.roleCode,
+          employeeKey: a.employeeKey,
+          assignedAt: a.createdAt,
+          user: userByKey.get(a.employeeKey) || null,
+        })),
+      })
+    } catch {
+      response.status(503).json({ error: 'Store reviewers could not be loaded.' })
+    }
+  })
+
+  router.post('/directory/stores/:storeCode/reviewers', authenticate, requireCsrf, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    const storeCode = typeof request.params.storeCode === 'string' ? request.params.storeCode.trim() : ''
+    const { roleCode, employeeKey: rawKey, reason: rawReason } = request.body || {}
+    const employeeKey = typeof rawKey === 'string' ? rawKey.trim() : ''
+    const reason = typeof rawReason === 'string' ? rawReason.trim() : ''
+
+    if (!storeCode || roleCode !== 'store-manager' || !employeeKey || !reason) {
+      response.status(400).json({ error: 'Store code, valid reviewer role, employee key, and reason are required.' })
+      return
+    }
+
+    if (!clickHouseService?.employeeLookup) {
+      response.status(503).json({ error: 'ClickHouse employee lookup is not configured.' })
+      return
+    }
+
+    try {
+      const user = await AppUser.findOne({ employeeKey, status: 'active' }).select('employeeKey displayName designation status homeStoreKey').lean()
+      if (!user) {
+        response.status(404).json({ error: 'An active application account was not found for this employee.' })
+        return
+      }
+
+      const lookup = await clickHouseService.employeeLookup.lookupByEmployeeCode(employeeKey)
+      if (lookup.status !== 'found' || !lookup.employee) {
+        response.status(404).json({ error: 'Employee was not found in ClickHouse directory.' })
+        return
+      }
+      if (!lookup.eligibility?.eligible) {
+        response.status(409).json({ error: 'Employee is not eligible for reviewer provisioning based on employment status.' })
+        return
+      }
+      if ((lookup.employee.STORE_CODE || '').trim() !== storeCode) {
+        response.status(409).json({ error: 'Employee does not belong to the selected store in ClickHouse.' })
+        return
+      }
+
+      const normDesig = (lookup.employee.DESIGNATION_NAME || '').trim().toLowerCase()
+      const validDesig = roleCode === 'floor-manager'
+        ? normDesig === 'floor manager'
+        : ['store manager', 'asm', 'store manager / asm'].includes(normDesig)
+      if (!validDesig) {
+        response.status(409).json({ error: `Employee designation (${lookup.employee.DESIGNATION_NAME || 'Unknown'}) does not match ${roleCode}.` })
+        return
+      }
+
+      const existingForRole = await RoleAssignment.findOne({
+        roleCode,
+        status: 'active',
+        'scope.type': 'store',
+        'scope.id': storeCode,
+      }).lean()
+      if (existingForRole) {
+        response.status(409).json({ error: `An active ${roleCode} is already assigned to store ${storeCode}.` })
+        return
+      }
+
+      const roleDef = mockRoleDefinitions.find((r) => r.code === roleCode)
+      if (roleDef) {
+        await RoleDefinition.updateOne({ code: roleCode }, { $setOnInsert: roleDef }, { upsert: true })
+      }
+
+      await AppUser.updateOne({ employeeKey }, { $set: { homeStoreKey: storeCode } })
+      const assignment = await RoleAssignment.create({
+        employeeKey,
+        roleCode,
+        scope: { type: 'store', id: storeCode },
+        status: 'active',
+        grantSource: 'explicit-admin',
+        grantedByEmployeeKey: request.auth.employeeKey,
+        reason,
+      })
+
+      await writeAudit({
+        actorEmployeeKey: request.auth.employeeKey,
+        subjectEmployeeKey: employeeKey,
+        eventType: 'store_reviewer_provisioned',
+        outcome: 'allowed',
+        reasonCode: 'store_reviewer_assigned',
+        route: request.originalUrl,
+        roleCode,
+        scopeType: 'store',
+        scopeId: storeCode,
+      })
+
+      response.status(201).json({
+        reviewer: {
+          id: assignment._id,
+          roleCode,
+          employeeKey,
+          storeCode,
+        },
+      })
+    } catch {
+      response.status(503).json({ error: 'Store reviewer provisioning failed.' })
     }
   })
 
