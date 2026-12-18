@@ -1,5 +1,90 @@
 # Project Progress
 
+## Stage 1.7B.13 — Automatic Employee Access, Role Recognition, Reviewer Routing & Organizational Dashboards
+
+**Status:** Implemented and verified (`115/115` backend tests passing, `8/8` frontend tests passing, `eslint .` passing, `vite build` passing, `impeccable detect --json --changed` returning `[]`).
+
+**What was built:**
+- **Authoritative Read-Only ClickHouse Directory Sync & Auto-Assignment (`backend/src/services/employeeDirectorySyncService.js`, `backend/src/routes/authRoutes.js`, `backend/src/models/AppUser.js`, `backend/src/models/AuditLog.js`):**
+  - Syncs employee status (`ACTIVE`, `ON NOTICE PERIOD`, `INACTIVE`, `EXITED`), designation, store, region, and zone from ClickHouse `vmart_employee.employee_master` on login, password setup, `/api/auth/me`, and `/api/auth/access` (credentials are always verified first; employee code is never a standalone credential).
+  - Auto-provisions backend-enforced roles and scopes for **Associate**, **Floor Manager** (completes own OJT; never granted store review access), **Store Manager / ASM** (auto-scoped to store and provisioned as store reviewer), and **Regional Manager** (auto-scoped to region).
+  - Keeps **Zonal Trainer** and **Admin / Super Admin** gated on explicit Super Admin authorization (`grantSource: 'explicit-admin'`), preventing silent scope expansion on ClickHouse zone transfers.
+  - Revokes obsolete/departed access and invalidates active sessions when employees become `INACTIVE` or `EXITED`, while keeping all historical assignments, submissions, scores, and audit logs intact.
+  - Automatically creates eligible initial 7-day OJT cycles for Associate and Floor Manager employees on first login without creating duplicates or bypassing 3-month refresher rules.
+- **Same-Store Multi-Reviewer Routing & Pending Reviewer Exceptions (`backend/src/models/ConversionOjtAssignment.js`, `backend/src/services/conversionReviewService.js`, `backend/src/routes/conversionChecklistRoutes.js`, `backend/src/routes/adminRoutes.js`):**
+  - Supports multiple active Store Managers / ASMs per store (`eligibleReviewerEmployeeKeys`) without duplicate employee grants, while blocking cross-store, cross-region, and self-reviews.
+  - Preserves submissions with `reviewerConfigurationPending: true` and an audit event (`reviewer_routing_unresolved`) when a store has no eligible reviewer, never auto-approving.
+  - Added Admin exception endpoints (`GET /api/admin/reviewer-exceptions`, `POST /api/admin/reviewer-exceptions/reconcile`) and automatic store exception reconciliation when a Store Manager / ASM is provisioned or synced.
+  - Fixed `enrichDirectoryEmployees` (`status`, `+passwordHash`, `checklistSnapshot`, `dueAt`), ClickHouse scope verification in `POST /api/admin/role-assignments`, and `POST /api/admin/directory/stores/:storeCode/reviewers` multi-reviewer provisioning.
+- **Backend-Enforced Cascading Dashboards & Reports (`backend/src/app.js`, `backend/src/routes/conversionChecklistRoutes.js`, `frontend/src/roleConfig.js`, `frontend/src/App.jsx`, `frontend/src/services/api.js`, `frontend/src/components/ConversionKpiPanel.jsx`, `frontend/src/components/ConversionResultsReport.jsx`, `frontend/src/components/ScopedDashboard.jsx`, `frontend/src/components/AdminDashboard.jsx`, `frontend/src/components/ClickHouseDirectoryPanel.jsx`):**
+  - Added `GET /api/conversion/dashboard/filters` and enhanced `GET /api/conversion/dashboard/kpis`, `GET /api/conversion/checklists/reports/scoped`, and `GET /api/conversion/checklists/reports/organisation` with backend-enforced cascading `Zone -> Region -> Store` scope enforcement.
+  - Added scoped workspaces and reports for Regional Managers, Zonal Trainers, and L&D Admins, Admin pending-reviewer exception visibility & reconciliation controls, and setup URL formatting from `setupToken` in `ClickHouseDirectoryPanel.jsx`.
+  - Verified with new integration tests in `backend/test/stage17b13DirectorySync.test.js`, updated `backend/test/auth.test.js`, and expanded `frontend/test/navigation.test.js`.
+
+## Stage 1.7B.12 — Conversion OJT Professional Dashboard & Business KPI Upgrade
+
+**Status:** Implemented and verified (`112/112` backend tests passing, `7/7` frontend tests passing, `vite build` passing).
+
+**What was built:**
+- `backend/src/routes/conversionChecklistRoutes.js`: Added `GET /api/conversion/dashboard/kpis` with backend-enforced role/geographic scope (`store`, `region`, `zone`, `organisation`), computing live MongoDB KPIs: total assigned, completion %, pass/fail rate (80% threshold), average score %, pending approvals, overdue & due-in-3-days counts, designation breakdown, store-wise breakdown, and recent assignments.
+- `frontend/src/services/api.js` & `frontend/src/components/ConversionKpiPanel.jsx`: Added interactive KPI cards, designation/status filters with **Reset Filters**, Associate vs Floor Manager comparison table, Store Performance table, and recent assignments drill-down.
+- `frontend/src/components/ReviewerDashboard.jsx` & `frontend/src/components/AdminDashboard.jsx`: Integrated `ConversionKpiPanel` with direct **Open Approvals** drill-down for Store Manager/ASM.
+
+## Stage 1.7B.11 — Conversion OJT User-Friendly UI/UX & Employee Communication Enhancement
+
+**Status:** Implemented and verified (`112/112` backend tests passing, `7/7` frontend tests passing, `vite build` passing).
+
+**What was improved:**
+- `frontend/src/utils/statusLabels.js`: Added standardized employee-friendly status labels (`Not Started`, `In Progress`, `Submitted for Review`, `Returned for Correction`, `Approved`, `Passed`, `Failed`) and plain-language next-action guidance.
+- `frontend/src/components/ConversionApprovals.jsx`: Simplified empty-state message (`No assessments are waiting for your review right now.`) and standardized reviewer action buttons (`Approve Assessment`, `Return for Correction`).
+- Preserved all approved checklist observations, scoring (`Always=2, Sometimes=1, Never=0`), 80% pass threshold, 7-day due date, 3-month refresher rule, and single-level L1 Store Manager/ASM review workflow.
+
+## Stage 1.7B.10 — Store Manager/ASM Assessment Answer Correction & Final Scoring
+
+**Status:** Implemented and verified (`112/112` backend tests passing, `7/7` frontend tests passing, `vite build` passing).
+
+**What was implemented:**
+- `backend/src/models/ConversionOjtSubmission.js`: Added `originalRating`, `correctedByEmployeeKey`, and `correctedAt` to `conversionOjtResponseSnapshotSchema` so employee-submitted answers are preserved alongside Store Manager/ASM corrections.
+- `backend/src/routes/conversionChecklistRoutes.js`: Updated `POST /api/conversion/reviews/:assignmentId/decision` to accept and validate `correctedResponses`, preserve `originalRating`, record reviewer identity/timestamp and `AuditLog` correction metadata, and compute final score/percentage/Pass-Fail from finalized answers.
+- `frontend/src/components/ConversionApprovals.jsx`: Added **Final Answer (Store Manager / ASM)** selector (`Always (2)`, `Sometimes (1)`, `Never (0)`) per observation alongside the employee's original answer.
+
+## Stage 1.7B.9 — Existing Employee Store Mapping Audit & Safe Correction
+
+**Status:** Completed and verified (`112/112` backend tests passing).
+
+**Audit & Correction (`vmart_digital_ojt`):**
+- Backed up `app_users` and `role_assignments` for `59631` and `67151` to `C:\Users\90000669\AppData\Local\Temp\opencode\vmart_digital_ojt_backup_1.7B.9.json` (`3,002` bytes).
+- Verified ClickHouse `employee_master` directory data for both `59631` (Store Manager / ASM) and `67151` (Associate): `STORE_CODE: "101265"` (`AGRA-SIKANDRA`), `REGION: "UP7"`, `ZONE: "North"`, `EMPLOYMENT_STATUS: "Active"`.
+- Updated `app_users` for `59631` and `67151` from `homeStoreKey: null` to `homeStoreKey: "101265"`, `regionKey: "UP7"`, `zoneKey: "North"`.
+- Updated `59631`'s active `store-manager` `RoleAssignment` scope from `{ type: "store", id: "UNASSIGNED" }` to `{ type: "store", id: "101265" }`.
+- Preserved `67151`'s existing `conversion_ojt_assignments` (`_id: 6b23ca7921dfbccd58f5c608`, `status: "in_progress"`) and all historical snapshots.
+
+## Stage 1.7B.8 — Database-Driven Conversion OJT Configuration & Assessment Administration
+
+**Status:** Implemented and verified (`112/112` backend tests passing, `7/7` frontend tests passing, `vite build` passing).
+
+**Database-Driven vs Code-Driven Audit:**
+- **Database-Driven (MongoDB `vmart_digital_ojt`):**
+  - `ConversionChecklistTemplate`: Associate (`conversion-associate-v1`, 17 observations) and Floor Manager (`conversion-floor-manager-v1`, 26 observations), evaluation scale (`Always=2, Sometimes=1, Never=0`), `passThresholdPercentage` (`80%`), `version`, `status` (`draft`/`published`/`retired`).
+  - `ConversionOjtRuleTemplate`: `initialDueDays` (`7`), `refresherIntervalMonths` (`3`), `designation`, `isActive`.
+  - `ConversionOjtAssignment`: Immutable `checklistSnapshot` per assignment so publishing new versions affects future assignments only.
+- **Intentionally Code-Driven (Security & Workflow Integrity):**
+  - RBAC permissions, CSRF/session security, L1 Store Manager/ASM single-level approval hierarchy, and ClickHouse read-only employee directory lookup.
+
+**What was added:**
+- `backend/src/routes/ojtAdminRoutes.js`: Added `GET /api/admin/ojt/templates/audit` for template audit history.
+- `frontend/src/services/api.js` & `frontend/src/components/ChecklistMaster.jsx`: Added observation reordering (`Up` / `Down`) in draft editor and **Template Audit History** table in the **Assessment Templates** tab.
+
+## Stage 1.7B.7 — Conversion OJT Template Audit & Admin Assessment Management
+
+**Status:** Implemented and verified (`112/112` backend tests passing, `7/7` frontend tests passing, `vite build` passing).
+
+**What was audited & fixed in `vmart_digital_ojt`:**
+- Backed up `conversion_checklist_templates` and `conversion_ojt_rule_templates` to `C:\Users\90000669\AppData\Local\Temp\opencode\vmart_digital_ojt_backup_1.7B.7.json` (`18,262` bytes).
+- Verified `conversion-associate-v1` (`_id: 6b1a950e8acd0aeddf176aa7`, `17` observations) and `conversion-floor-manager-v1` (`_id: 6b1a950e8acd0aeddf176aa8`, `26` observations) and standardized both titles to `'Conversion OJT'` with `scoredObservationCountConfirmed: true` while preserving all `9` existing `conversion_ojt_assignments`.
+- Added backend template management APIs (`POST /api/admin/ojt/templates`, `PUT /api/admin/ojt/templates/:id`, `POST /api/admin/ojt/templates/:id/publish`, `POST /api/admin/ojt/templates/:id/status`) protected by `training.content.manage` and audit-logged.
+- Updated **Assessment Templates** tab (`frontend/src/components/ChecklistMaster.jsx`, `frontend/src/roleConfig.js`, `frontend/src/services/api.js`) with template list, preview, draft creation/editing, CSV/JSON upload with validation & preview, publish, and activate/deactivate.
+
 ## Stage 1.7B.6 — Standardize Application Naming to “Conversion OJT”
 
 **Status:** Implemented and verified (`112/112` backend tests passing, `7/7` frontend tests passing, `npm run check` passing, `vite build` passing).

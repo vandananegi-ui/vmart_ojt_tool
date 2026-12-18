@@ -3,7 +3,7 @@ import { isDatabaseConnected } from './config/database.js'
 import { createAuthRouter } from './routes/authRoutes.js'
 import { createAdminRouter } from './routes/adminRoutes.js'
 import { createDevelopmentRouter } from './routes/developmentRoutes.js'
-import { createConversionChecklistRouter } from './routes/conversionChecklistRoutes.js'
+import { createConversionChecklistRouter, createConversionDashboardRouter } from './routes/conversionChecklistRoutes.js'
 import { createConversionWorkspaceRouter } from './routes/conversionWorkspaceRoutes.js'
 import { createOjtAdminRouter } from './routes/ojtAdminRoutes.js'
 import { sanitizeClickHouseStatus } from './services/clickHouseService.js'
@@ -84,6 +84,7 @@ export function createApp({
     absoluteMs: sessionAbsoluteMs,
     secureCookies: secureAuthCookies,
     frontendOrigin: standaloneAuthEnabled ? (frontendOrigin || devFrontendOrigin) : null,
+    clickHouseService,
   }))
 
   app.use('/api/admin', createAdminRouter({
@@ -104,6 +105,14 @@ export function createApp({
     mockAuthEnabled: mockAuthEnabled || standaloneAuthEnabled,
     idleMs: sessionIdleMs,
     secureCookies: secureAuthCookies,
+    clickHouseService,
+  }))
+
+  app.use('/api/conversion/dashboard', createConversionDashboardRouter({
+    mockAuthEnabled: mockAuthEnabled || standaloneAuthEnabled,
+    idleMs: sessionIdleMs,
+    secureCookies: secureAuthCookies,
+    clickHouseService,
   }))
 
   app.use('/api/conversion/workspace', createConversionWorkspaceRouter({

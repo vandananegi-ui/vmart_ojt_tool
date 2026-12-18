@@ -61,4 +61,27 @@ describe('permission-filtered navigation', () => {
     assert.equal(items.find(({ id }) => id === 'store-results')?.label, 'Reports')
     assert.equal(items.some(({ id }) => ['my-ojt', 'history', 'notifications'].includes(id)), false)
   })
+
+  it('shows Regional Manager, Zonal Trainer, and L&D Admin scoped dashboards and reports without platform admin', () => {
+    const rmItems = getNavigationItems([{
+      roleCode: 'regional-manager',
+      scope: { type: 'region', id: 'NORTH-1' },
+      permissions: ['profile.read.self', 'roles.read.self', 'scope.read.self', 'scope.read.region', 'conversion.progress.read.region'],
+    }])
+    assert.deepEqual(rmItems.map(({ id }) => id), ['dashboard', 'scoped-results'])
+
+    const ztItems = getNavigationItems([{
+      roleCode: 'zonal-trainer',
+      scope: { type: 'zone', id: 'NORTH' },
+      permissions: ['profile.read.self', 'roles.read.self', 'scope.read.self', 'scope.read.zone', 'conversion.progress.read.zone'],
+    }])
+    assert.deepEqual(ztItems.map(({ id }) => id), ['dashboard', 'zone-results'])
+
+    const ldItems = getNavigationItems([{
+      roleCode: 'ld-admin',
+      scope: { type: 'organisation', id: 'VMART' },
+      permissions: ['profile.read.self', 'roles.read.self', 'scope.read.self', 'scope.read.organisation', 'training.content.manage', 'training.reports.read.organisation'],
+    }])
+    assert.deepEqual(ldItems.map(({ id }) => id), ['dashboard', 'checklist', 'reports'])
+  })
 })

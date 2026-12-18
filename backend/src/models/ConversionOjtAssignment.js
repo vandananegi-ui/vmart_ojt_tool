@@ -12,6 +12,7 @@ const draftResponseSchema = new mongoose.Schema({
 const reviewStepSchema = new mongoose.Schema({
   level: { type: String, required: true, enum: ['L1', 'L2'] },
   reviewerEmployeeKey: { type: String, required: true, trim: true },
+  eligibleReviewerEmployeeKeys: { type: [String], default: [] },
   storeKey: { type: String, required: true, trim: true },
   status: { type: String, required: true, enum: ['pending', 'approved', 'returned'], default: 'pending' },
   reviewedAt: { type: Date, default: null },
@@ -105,8 +106,11 @@ const assignmentSchema = new mongoose.Schema({
   draftResponses: { type: [draftResponseSchema], default: [] },
   submissionHistory: { type: [submissionAttemptSchema], default: [] },
   currentReviewerEmployeeKey: { type: String, default: null, trim: true },
+  eligibleReviewerEmployeeKeys: { type: [String], default: [] },
   currentReviewLevel: { type: String, enum: ['L1', 'L2', null], default: null },
   reviewStoreKey: { type: String, default: null, trim: true },
+  reviewerConfigurationPending: { type: Boolean, default: false },
+  reviewerExceptionReason: { type: String, default: null, trim: true, maxlength: 120 },
   assignedAt: { type: Date, required: true, default: Date.now },
   dueAt: { type: Date, default: null },
   completedAt: { type: Date, default: null },
@@ -122,6 +126,7 @@ assignmentSchema.index({ employeeKey: 1, cycleId: 1 }, {
 assignmentSchema.index({ employeeKey: 1, assignedAt: -1 })
 assignmentSchema.index({ status: 1, dueAt: 1 })
 assignmentSchema.index({ status: 1, nextRefresherEligibleAt: 1 })
+assignmentSchema.index({ status: 1, reviewerConfigurationPending: 1, reviewStoreKey: 1 })
 
 export default mongoose.models.ConversionOjtAssignment
   ?? mongoose.model('ConversionOjtAssignment', assignmentSchema, 'conversion_ojt_assignments')

@@ -3,6 +3,9 @@ import mongoose from 'mongoose'
 export const conversionOjtResponseSnapshotSchema = new mongoose.Schema({
   itemKey: { type: String, required: true, trim: true },
   rating: { type: String, required: true, enum: ['Always', 'Sometimes', 'Never'] },
+  originalRating: { type: String, enum: ['Always', 'Sometimes', 'Never'], default: undefined },
+  correctedByEmployeeKey: { type: String, default: null, trim: true },
+  correctedAt: { type: Date, default: null },
   remarks: { type: String, default: '' },
   reviewerRemarks: { type: [{
     level: { type: String, required: true, enum: ['L1', 'L2'] },

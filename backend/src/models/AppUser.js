@@ -10,9 +10,13 @@ const appUserSchema = new mongoose.Schema({
   identityLinks: { type: [identityLinkSchema], default: [] },
   displayName: { type: String, trim: true, maxlength: 120, default: '' },
   designation: { type: String, trim: true, maxlength: 80, default: '' },
-  // Store used to resolve an employee's L1/L2 reviewer chain. It is an
-  // explicit account mapping; it is never inferred from an external source.
+  // Store, region, and zone synced from ClickHouse or explicit admin onboarding.
   homeStoreKey: { type: String, trim: true, maxlength: 120, default: null },
+  homeStoreName: { type: String, trim: true, maxlength: 160, default: null },
+  regionKey: { type: String, trim: true, maxlength: 120, default: null },
+  zoneKey: { type: String, trim: true, maxlength: 120, default: null },
+  employmentStatus: { type: String, trim: true, maxlength: 80, default: null },
+  directorySyncedAt: { type: Date, default: null },
   passwordHash: { type: String, select: false, default: undefined },
   setupTokenHash: { type: String, select: false, default: undefined },
   setupTokenExpiresAt: { type: Date, select: false, default: undefined },

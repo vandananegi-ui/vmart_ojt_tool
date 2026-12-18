@@ -6,7 +6,7 @@
 **Working approach:** One small, verifiable task at a time\
 **Primary goal:** Deliver a secure, usable first production release as
 soon as realistically possible, without unnecessary complexity.\
-**Last roadmap update:** Stage 1.7B.6 — Application naming standardized to Conversion OJT
+**Last roadmap update:** Stage 1.7B.13 — Automatic Employee Access, Role Recognition, Reviewer Routing & Organizational Dashboards
 
 **Standalone release revision:** The first deployment will use
 Super-Admin-managed employee records and manual OJT assignments in

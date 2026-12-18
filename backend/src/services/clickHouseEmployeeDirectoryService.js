@@ -169,7 +169,7 @@ ORDER BY storeName ASC, storeCode ASC`,
       storeCode: storeCodeInput = '',
       search: searchInput = '',
       designation: designationInput = '',
-      employmentStatus: statusInput = '',
+      employmentStatus: statusInput = 'ACTIVE',
       page: pageInput = DEFAULT_PAGE,
       limit: limitInput = DEFAULT_LIMIT,
     } = {}) {
@@ -188,7 +188,7 @@ ORDER BY storeName ASC, storeCode ASC`,
         storeCode: normalizeFilterValue(storeCodeInput),
         search: normalizeFilterValue(searchInput),
         designation: normalizeFilterValue(designationInput),
-        employmentStatus: normalizeFilterValue(statusInput),
+        employmentStatus: normalizeFilterValue(statusInput) || 'ACTIVE',
       }
       const { whereSql, queryParams } = buildWhereClause(filters)
 

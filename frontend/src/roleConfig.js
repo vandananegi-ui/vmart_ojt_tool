@@ -1,17 +1,19 @@
 // Navigation metadata is presentation only; each item is shown only when the
 // authenticated backend grant contains its required permission.
 export const navigationItems = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', permission: 'profile.read.self', roles: ['associate', 'floor-manager', 'store-manager', 'super-admin'] },
-  { id: 'my-ojt', label: 'My Conversion OJT', icon: 'fact_check', permission: 'conversion.assignment.read.self' },
-  { id: 'history', label: 'History', icon: 'history', permission: 'conversion.assignment.read.self', roles: ['associate', 'floor-manager'] },
-  { id: 'notifications', label: 'Notifications', icon: 'notifications', permission: 'conversion.assignment.read.self', roles: ['associate', 'floor-manager'] },
-  { id: 'ojt-approvals', label: 'OJT Approvals', icon: 'fact_check', permission: 'conversion.review.store', roles: ['store-manager'] },
-  { id: 'store-results', label: 'Reports', icon: 'analytics', permission: 'conversion.review.store', roles: ['store-manager'] },
-  { id: 'checklist', label: 'Checklist Master', icon: 'checklist', permission: 'training.content.manage' },
-  { id: 'reports', label: 'Reports & Exports', icon: 'download', permission: 'training.reports.read.organisation' },
-  { id: 'super-admin', label: 'Employee Management', icon: 'admin_panel_settings', permission: 'platform.role_assignment.manage', roles: ['super-admin'] },
-  { id: 'ojt-admin', label: 'OJT Assignments', icon: 'assignment', permission: 'platform.role_assignment.manage', roles: ['super-admin'] },
-  { id: 'audit-history', label: 'Audit History', icon: 'history', permission: 'platform.audit.read', roles: ['super-admin'] },
+  { id: 'dashboard', label: 'Dashboard', subtitle: 'Overview & priorities', icon: 'dashboard', permission: 'profile.read.self', roles: ['associate', 'floor-manager', 'store-manager', 'regional-manager', 'zonal-trainer', 'ld-admin', 'super-admin'] },
+  { id: 'my-ojt', label: 'My Conversion OJT', subtitle: 'Complete checklist', icon: 'fact_check', permission: 'conversion.assignment.read.self' },
+  { id: 'history', label: 'History', subtitle: 'Past attempts & scores', icon: 'history', permission: 'conversion.assignment.read.self', roles: ['associate', 'floor-manager'] },
+  { id: 'notifications', label: 'Notifications', subtitle: 'Alerts & reminders', icon: 'notifications', permission: 'conversion.assignment.read.self', roles: ['associate', 'floor-manager'] },
+  { id: 'ojt-approvals', label: 'OJT Approvals', subtitle: 'Review submissions', icon: 'fact_check', permission: 'conversion.review.store', roles: ['store-manager'] },
+  { id: 'store-results', label: 'Reports', subtitle: 'Store Pass/Fail outcomes', icon: 'analytics', permission: 'conversion.review.store', roles: ['store-manager'] },
+  { id: 'scoped-results', label: 'Reports', subtitle: 'Region Pass/Fail outcomes', icon: 'analytics', permission: 'conversion.progress.read.region', roles: ['regional-manager'] },
+  { id: 'zone-results', label: 'Reports', subtitle: 'Zonal Pass/Fail outcomes', icon: 'analytics', permission: 'conversion.progress.read.zone', roles: ['zonal-trainer'] },
+  { id: 'checklist', label: 'Assessment Templates', subtitle: 'Draft, upload & publish', icon: 'checklist', permission: 'training.content.manage' },
+  { id: 'reports', label: 'Reports & Exports', subtitle: 'Company-wide CSV reports', icon: 'download', permission: 'training.reports.read.organisation' },
+  { id: 'super-admin', label: 'Employee Management', subtitle: 'People, roles & permissions', icon: 'admin_panel_settings', permission: 'platform.role_assignment.manage', roles: ['super-admin'] },
+  { id: 'ojt-admin', label: 'OJT Assignments', subtitle: 'Rules & assign checklists', icon: 'assignment', permission: 'platform.role_assignment.manage', roles: ['super-admin'] },
+  { id: 'audit-history', label: 'Audit History', subtitle: 'Activity & security log', icon: 'history', permission: 'platform.audit.read', roles: ['super-admin'] },
 ]
 
 export function getNavigationItems(roles) {

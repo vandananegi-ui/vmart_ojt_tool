@@ -14,6 +14,7 @@ import { requireAuthentication, requireCsrf } from '../security/authentication.j
 import { effectiveGrants, requirePermission } from '../security/authorization.js'
 import { createRoleAuditEvent, persistRoleAuditProjection, persistRoleHistoryProjection } from '../security/roleAudit.js'
 import { hashValue } from '../security/session.js'
+import { reconcilePendingReviewerExceptionsForStore } from '../services/conversionReviewService.js'
 
 const DEFAULT_PAGE = 1
 const DEFAULT_LIMIT = 25
@@ -63,6 +64,11 @@ function employeeAccessMapping(designation) {
     'store manager/asm': { roleCode: 'store-manager', designation: 'Store Manager / ASM' },
     asm: { roleCode: 'store-manager', designation: 'Store Manager / ASM' },
     'assistant store manager': { roleCode: 'store-manager', designation: 'Store Manager / ASM' },
+    'regional manager': { roleCode: 'regional-manager', designation: 'Regional Manager' },
+    'zonal trainer': { roleCode: 'zonal-trainer', designation: 'Zonal Trainer' },
+    'zonal manager': { roleCode: 'zonal-trainer', designation: 'Zonal Trainer' },
+    'ld admin': { roleCode: 'ld-admin', designation: 'L&D Admin' },
+    'l&d admin': { roleCode: 'ld-admin', designation: 'L&D Admin' },
   }[normalized]
   if (!mapping) return null
   const roleDefinition = mockRoleDefinitions.find((role) => role.code === mapping.roleCode)
@@ -80,6 +86,18 @@ async function ensureEmployeeRoleDefinition(mapping) {
   if (mapping.roleCode === 'store-manager') {
     const requiredReviewerPerms = ['profile.read.self', 'roles.read.self', 'scope.read.self', 'conversion.review.store']
     return requiredReviewerPerms.every((permission) => role.permissions.includes(permission)) ? role : null
+  }
+  if (mapping.roleCode === 'regional-manager') {
+    const requiredPerms = ['profile.read.self', 'roles.read.self', 'scope.read.self', 'conversion.progress.read.region']
+    return requiredPerms.every((permission) => role.permissions.includes(permission)) ? role : null
+  }
+  if (mapping.roleCode === 'zonal-trainer') {
+    const requiredPerms = ['profile.read.self', 'roles.read.self', 'scope.read.self', 'conversion.progress.read.zone']
+    return requiredPerms.every((permission) => role.permissions.includes(permission)) ? role : null
+  }
+  if (mapping.roleCode === 'ld-admin') {
+    const requiredPerms = ['profile.read.self', 'roles.read.self', 'scope.read.self', 'training.content.manage', 'training.reports.read.organisation']
+    return requiredPerms.every((permission) => role.permissions.includes(permission)) ? role : null
   }
   return REQUIRED_EMPLOYEE_WORKSPACE_PERMISSIONS.every((permission) => role.permissions.includes(permission))
     ? role
@@ -157,11 +175,25 @@ function validEmployeeText(value, maxLength) {
     && !/[\u0000-\u001f\u007f]/.test(value)
 }
 
+function optionalEmployeeText(value, maxLength) {
+  if (value === undefined || value === null || value === '') return null
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (trimmed.length > maxLength || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  return trimmed
+}
+
 function safeEmployeeProjection(user, now = new Date()) {
   return {
     employeeKey: user.employeeKey,
     displayName: user.displayName,
     designation: user.designation,
+    homeStoreKey: user.homeStoreKey ?? null,
+    homeStoreName: user.homeStoreName ?? null,
+    regionKey: user.regionKey ?? null,
+    zoneKey: user.zoneKey ?? null,
+    employmentStatus: user.employmentStatus ?? null,
     status: user.status,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
@@ -364,19 +396,67 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
   if (standaloneAuthEnabled) {
     router.post('/users', authenticate, requireCsrf, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
       const body = request.body
+      const allowedCreateKeys = new Set([
+        'employeeKey',
+        'displayName',
+        'designation',
+        'homeStoreKey',
+        'homeStoreName',
+        'regionKey',
+        'zoneKey',
+      ])
       const employeeKey = normalizedEmployeeKey(body?.employeeKey)
+      const bodyHomeStoreKey = optionalEmployeeText(body?.homeStoreKey, 120)
+      const bodyHomeStoreName = optionalEmployeeText(body?.homeStoreName, 160)
+      const bodyRegionKey = optionalEmployeeText(body?.regionKey, 120)
+      const bodyZoneKey = optionalEmployeeText(body?.zoneKey, 120)
       if (!body || typeof body !== 'object' || Array.isArray(body)
-        || Object.keys(body).length !== 3
+        || Object.keys(body).some((key) => !allowedCreateKeys.has(key))
         || !employeeKey
         || !validEmployeeText(body.displayName, 120)
-        || !validEmployeeText(body.designation, 80)) {
+        || !validEmployeeText(body.designation, 80)
+        || bodyHomeStoreKey === undefined
+        || bodyHomeStoreName === undefined
+        || bodyRegionKey === undefined
+        || bodyZoneKey === undefined) {
         response.status(400).json({ error: 'Provide a valid employee identifier, name, and designation.' })
         return
       }
 
       const accessMapping = employeeAccessMapping(body.designation)
       if (!accessMapping) {
-        response.status(400).json({ error: 'Employee onboarding supports Associate, Floor Manager, Store Manager, and ASM designations.' })
+        response.status(400).json({ error: 'Employee onboarding supports Associate, Floor Manager, Store Manager / ASM, Regional Manager, Zonal Trainer, and L&D Admin designations.' })
+        return
+      }
+
+      let directoryEmp = null
+      if (clickHouseService?.employeeLookup) {
+        try {
+          const lookup = await clickHouseService.employeeLookup.lookupByEmployeeCode(employeeKey)
+          if (lookup.status === 'found' && lookup.employee) {
+            if (!lookup.eligibility?.eligible) {
+              response.status(409).json({ error: 'Employee is not eligible for account creation based on employment status in ClickHouse.' })
+              return
+            }
+            directoryEmp = lookup.employee
+          }
+        } catch {
+          // Fall back to request payload when directory lookup is optional.
+        }
+      }
+
+      const resolvedStoreKey = bodyHomeStoreKey || optionalEmployeeText(directoryEmp?.STORE_CODE, 120) || optionalEmployeeText(directoryEmp?.STORE_NAME, 120) || null
+      const resolvedStoreName = bodyHomeStoreName || optionalEmployeeText(directoryEmp?.STORE_NAME, 160) || null
+      const resolvedRegionKey = bodyRegionKey || optionalEmployeeText(directoryEmp?.REGION, 120) || null
+      const resolvedZoneKey = bodyZoneKey || optionalEmployeeText(directoryEmp?.ZONE, 120) || null
+      const resolvedEmploymentStatus = optionalEmployeeText(directoryEmp?.EMPLOYMENT_STATUS, 60) || null
+
+      if (accessMapping.roleCode === 'zonal-trainer' && !resolvedZoneKey) {
+        response.status(400).json({ error: 'An explicit zone assignment is required when provisioning a Zonal Trainer.' })
+        return
+      }
+      if (accessMapping.roleCode === 'regional-manager' && !resolvedRegionKey) {
+        response.status(400).json({ error: 'A region assignment is required when provisioning a Regional Manager.' })
         return
       }
 
@@ -401,6 +481,12 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
           identityLinks: [{ issuer: STANDALONE_IDENTITY_ISSUER, subject: employeeKey }],
           displayName: body.displayName.trim(),
           designation: accessMapping.designation,
+          homeStoreKey: resolvedStoreKey,
+          homeStoreName: resolvedStoreName,
+          regionKey: resolvedRegionKey,
+          zoneKey: resolvedZoneKey,
+          employmentStatus: resolvedEmploymentStatus,
+          directorySyncedAt: directoryEmp ? new Date() : null,
           status: 'active',
           authorizationVersion: 1,
           setupTokenHash: hashValue(setupToken),
@@ -415,14 +501,25 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
         return
       }
 
-      const scope = { type: 'self', id: employeeKey }
+      const scope = accessRole.code === 'store-manager'
+        ? { type: 'store', id: resolvedStoreKey || 'UNASSIGNED' }
+        : accessRole.code === 'regional-manager'
+          ? { type: 'region', id: resolvedRegionKey }
+          : accessRole.code === 'zonal-trainer'
+            ? { type: 'zone', id: resolvedZoneKey }
+            : accessRole.code === 'ld-admin'
+              ? { type: 'organisation', id: 'VMART' }
+              : { type: 'self', id: employeeKey }
+      const grantSource = (accessRole.code === 'zonal-trainer' || accessRole.code === 'ld-admin')
+        ? 'explicit-admin'
+        : 'designation-mapping'
       const actorEmployeeKey = request.auth.user.employeeKey
       const occurredAt = new Date()
       const roleAuditEvent = createRoleAuditEvent({
         actorEmployeeKey,
         subjectEmployeeKey: employeeKey,
         eventType: 'role_granted',
-        reasonCode: 'employee_designation_access',
+        reasonCode: grantSource === 'explicit-admin' ? 'explicit_admin_grant' : 'employee_designation_access',
         route: request.path,
         roleCode: accessRole.code,
         scopeType: scope.type,
@@ -434,7 +531,9 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
         action: 'granted',
         newScope: scope,
         actorEmployeeKey,
-        reason: 'Required self-scoped employee workspace access from the supported designation mapping.',
+        reason: grantSource === 'explicit-admin'
+          ? 'Explicit Super Admin authorization during account provisioning.'
+          : 'Required employee workspace/reviewer access from the supported designation mapping.',
         occurredAt,
         auditEvent: roleAuditEvent,
       }
@@ -445,7 +544,7 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
           employeeKey,
           roleCode: accessRole.code,
           scope,
-          grantSource: 'designation-mapping',
+          grantSource,
           status: 'active',
           grantedByEmployeeKey: actorEmployeeKey,
           reason: roleHistoryEvent.reason,
@@ -455,6 +554,14 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
       } catch {
         response.status(503).json({ error: 'The account was created, but its required employee access role could not be assigned. Do not share the setup link; refresh the account and contact an administrator.' })
         return
+      }
+
+      if (accessRole.code === 'store-manager' && scope.type === 'store' && scope.id && scope.id !== 'UNASSIGNED') {
+        try {
+          await reconcilePendingReviewerExceptionsForStore(scope.id)
+        } catch {
+          // Non-blocking reconciliation.
+        }
       }
 
       const [roleAuditPersisted, roleHistoryPersisted] = await Promise.all([
@@ -906,11 +1013,60 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
           response.status(403).json({ error: 'Access denied.' })
           return
         }
-        await auditRoleDenial(request, { reasonCode: 'scope_verification_unavailable', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
-        response.status(503).json({ error: 'Organisation scope verification is unavailable until the approved directory source is configured.' })
-        return
-      }
-      if (body.scope.id !== body.employeeKey) {
+        if (!clickHouseService?.employeeDirectory) {
+          await auditRoleDenial(request, { reasonCode: 'scope_verification_unavailable', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
+          response.status(503).json({ error: 'Organisation scope verification is unavailable until the approved directory source is configured.' })
+          return
+        }
+        const scopeId = body.scope.id.trim()
+        if (body.scope.type === 'store') {
+          const storesResult = await clickHouseService.employeeDirectory.listStores({})
+          if (storesResult.status !== 'ok') {
+            await auditRoleDenial(request, { reasonCode: 'scope_verification_unavailable', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
+            response.status(503).json({ error: 'ClickHouse directory verification is temporarily unavailable.' })
+            return
+          }
+          if (!storesResult.stores.some((store) => store.storeCode === scopeId)) {
+            await auditRoleDenial(request, { reasonCode: 'unknown_store_scope', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
+            response.status(400).json({ error: 'The specified store was not found in the ClickHouse employee directory.' })
+            return
+          }
+        } else if (body.scope.type === 'region') {
+          const regionsResult = await clickHouseService.employeeDirectory.listRegions('')
+          if (regionsResult.status !== 'ok') {
+            await auditRoleDenial(request, { reasonCode: 'scope_verification_unavailable', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
+            response.status(503).json({ error: 'ClickHouse directory verification is temporarily unavailable.' })
+            return
+          }
+          if (!regionsResult.regions.includes(scopeId)) {
+            await auditRoleDenial(request, { reasonCode: 'unknown_region_scope', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
+            response.status(400).json({ error: 'The specified region was not found in the ClickHouse employee directory.' })
+            return
+          }
+        } else if (body.scope.type === 'zone') {
+          const zonesResult = await clickHouseService.employeeDirectory.listZones()
+          if (zonesResult.status !== 'ok') {
+            await auditRoleDenial(request, { reasonCode: 'scope_verification_unavailable', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
+            response.status(503).json({ error: 'ClickHouse directory verification is temporarily unavailable.' })
+            return
+          }
+          if (!zonesResult.zones.includes(scopeId)) {
+            await auditRoleDenial(request, { reasonCode: 'unknown_zone_scope', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
+            response.status(400).json({ error: 'The specified zone was not found in the ClickHouse employee directory.' })
+            return
+          }
+        } else if (body.scope.type === 'organisation') {
+          if (!['VMART', 'ALL'].includes(scopeId)) {
+            await auditRoleDenial(request, { reasonCode: 'unknown_organisation_scope', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
+            response.status(400).json({ error: 'Invalid organisation scope identifier.' })
+            return
+          }
+        } else {
+          await auditRoleDenial(request, { reasonCode: 'unsupported_scope_type', subjectEmployeeKey: body.employeeKey, roleCode: body.roleCode, scope: body.scope })
+          response.status(400).json({ error: 'Unsupported scope type.' })
+          return
+        }
+      } else if (body.scope.id !== body.employeeKey) {
         response.status(400).json({ error: 'A self scope must match the target employee key.' })
         return
       }
@@ -957,6 +1113,13 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
           roleCode: assignment.roleCode,
         }),
       ])
+      if (roleCode === 'store-manager' && body.scope.type === 'store') {
+        try {
+          await reconcilePendingReviewerExceptionsForStore(body.scope.id.trim())
+        } catch {
+          // Non-blocking reconciliation.
+        }
+      }
       response.status(201).json({ assignment: {
         id: assignment._id.toString(), employeeKey: assignment.employeeKey, roleCode: assignment.roleCode,
         scope: assignment.scope, assignedAt: assignment.assignedAt,
@@ -1227,10 +1390,10 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
 
     const [users, assignments] = await Promise.all([
       AppUser.find({ employeeKey: { $in: empCodes } })
-        .select('employeeKey active passwordSetupCompletedAt designation')
+        .select('employeeKey status designation homeStoreKey regionKey zoneKey +passwordHash')
         .lean(),
       ConversionOjtAssignment.find({ employeeKey: { $in: empCodes } })
-        .select('employeeKey checklistCode checklistName status cycleId dueDate assignedAt')
+        .select('employeeKey designation checklistSnapshot status cycleId dueAt assignedAt reviewerConfigurationPending')
         .sort({ assignedAt: -1 })
         .lean(),
     ])
@@ -1253,24 +1416,51 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
         accountStatus: user
           ? {
               exists: true,
-              active: Boolean(user.active),
-              passwordSetupPending: !user.passwordSetupCompletedAt,
+              active: user.status === 'active',
+              status: user.status,
+              passwordSetupPending: !user.passwordHash,
               employeeKey: user.employeeKey,
               designation: user.designation,
+              homeStoreKey: user.homeStoreKey ?? null,
+              regionKey: user.regionKey ?? null,
+              zoneKey: user.zoneKey ?? null,
             }
-          : { exists: false, active: false, passwordSetupPending: false, employeeKey: null, designation: null },
+          : {
+              exists: false,
+              active: false,
+              status: null,
+              passwordSetupPending: false,
+              employeeKey: null,
+              designation: null,
+              homeStoreKey: null,
+              regionKey: null,
+              zoneKey: null,
+            },
         ojtAssignmentStatus: assignment
           ? {
               exists: true,
               assignmentId: assignment._id,
-              checklistCode: assignment.checklistCode,
-              checklistName: assignment.checklistName,
+              checklistCode: assignment.checklistSnapshot?.code || assignment.designation || null,
+              checklistName: assignment.checklistSnapshot?.title || null,
               status: assignment.status,
               cycleId: assignment.cycleId,
-              dueDate: assignment.dueDate,
+              dueDate: assignment.dueAt ?? null,
+              dueAt: assignment.dueAt ?? null,
               assignedAt: assignment.assignedAt,
+              reviewerConfigurationPending: Boolean(assignment.reviewerConfigurationPending),
             }
-          : { exists: false, assignmentId: null, checklistCode: null, checklistName: null, status: null, cycleId: null, dueDate: null, assignedAt: null },
+          : {
+              exists: false,
+              assignmentId: null,
+              checklistCode: null,
+              checklistName: null,
+              status: null,
+              cycleId: null,
+              dueDate: null,
+              dueAt: null,
+              assignedAt: null,
+              reviewerConfigurationPending: false,
+            },
       }
     })
   }
@@ -1384,6 +1574,7 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
       const assignments = await RoleAssignment.find({
         roleCode: 'store-manager',
         status: 'active',
+        revokedAt: null,
         'scope.type': 'store',
         'scope.id': storeCode,
       }).lean()
@@ -1400,7 +1591,7 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
           id: a._id,
           roleCode: a.roleCode,
           employeeKey: a.employeeKey,
-          assignedAt: a.createdAt,
+          assignedAt: a.assignedAt || a.createdAt,
           user: userByKey.get(a.employeeKey) || null,
         })),
       })
@@ -1455,14 +1646,16 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
         return
       }
 
-      const existingForRole = await RoleAssignment.findOne({
+      const existingDuplicate = await RoleAssignment.findOne({
+        employeeKey,
         roleCode,
         status: 'active',
+        revokedAt: null,
         'scope.type': 'store',
         'scope.id': storeCode,
       }).lean()
-      if (existingForRole) {
-        response.status(409).json({ error: `An active ${roleCode} is already assigned to store ${storeCode}.` })
+      if (existingDuplicate) {
+        response.status(409).json({ error: `${employeeKey} is already assigned as an active ${roleCode} for store ${storeCode}.` })
         return
       }
 
@@ -1471,28 +1664,76 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
         await RoleDefinition.updateOne({ code: roleCode }, { $setOnInsert: roleDef }, { upsert: true })
       }
 
-      await AppUser.updateOne({ employeeKey }, { $set: { homeStoreKey: storeCode } })
+      const actorEmployeeKey = request.auth.user.employeeKey
+      const occurredAt = new Date()
+      await AppUser.updateOne(
+        { employeeKey },
+        {
+          $set: {
+            homeStoreKey: storeCode,
+            homeStoreName: (lookup.employee.STORE_NAME || '').trim() || null,
+            regionKey: (lookup.employee.REGION || '').trim() || null,
+            zoneKey: (lookup.employee.ZONE || '').trim() || null,
+            employmentStatus: (lookup.employee.EMPLOYMENT_STATUS || '').trim() || null,
+            directorySyncedAt: occurredAt,
+          },
+        },
+      )
+
+      const roleAuditEvent = createRoleAuditEvent({
+        actorEmployeeKey,
+        subjectEmployeeKey: employeeKey,
+        eventType: 'role_granted',
+        reasonCode: 'store_reviewer_assigned',
+        route: request.path,
+        roleCode,
+        scopeType: 'store',
+        scopeId: storeCode,
+        occurredAt,
+      })
+      const roleHistoryEvent = {
+        eventId: roleAuditEvent.eventId,
+        action: 'granted',
+        newScope: { type: 'store', id: storeCode },
+        actorEmployeeKey,
+        reason,
+        occurredAt,
+        auditEvent: roleAuditEvent,
+      }
       const assignment = await RoleAssignment.create({
         employeeKey,
         roleCode,
         scope: { type: 'store', id: storeCode },
         status: 'active',
         grantSource: 'explicit-admin',
-        grantedByEmployeeKey: request.auth.employeeKey,
+        grantedByEmployeeKey: actorEmployeeKey,
         reason,
+        assignedAt: occurredAt,
+        history: [roleHistoryEvent],
       })
 
-      await writeAudit({
-        actorEmployeeKey: request.auth.employeeKey,
-        subjectEmployeeKey: employeeKey,
-        eventType: 'store_reviewer_provisioned',
-        outcome: 'allowed',
-        reasonCode: 'store_reviewer_assigned',
-        route: request.originalUrl,
-        roleCode,
-        scopeType: 'store',
-        scopeId: storeCode,
-      })
+      await Promise.all([
+        persistRoleAuditProjection(roleAuditEvent),
+        persistRoleHistoryProjection({
+          ...roleHistoryEvent,
+          assignmentId: assignment._id,
+          employeeKey,
+          roleCode,
+        }),
+        writeAudit({
+          actorEmployeeKey,
+          subjectEmployeeKey: employeeKey,
+          eventType: 'store_reviewer_provisioned',
+          outcome: 'success',
+          reasonCode: 'store_reviewer_assigned',
+          route: request.originalUrl,
+          roleCode,
+          scopeType: 'store',
+          scopeId: storeCode,
+        }),
+      ])
+
+      const reconciliation = await reconcilePendingReviewerExceptionsForStore(storeCode)
 
       response.status(201).json({
         reviewer: {
@@ -1501,9 +1742,78 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
           employeeKey,
           storeCode,
         },
+        reconciliation,
       })
     } catch {
       response.status(503).json({ error: 'Store reviewer provisioning failed.' })
+    }
+  })
+
+  router.get('/reviewer-exceptions', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (_request, response) => {
+    try {
+      const pending = await ConversionOjtAssignment.find({
+        status: 'submitted',
+        reviewerConfigurationPending: true,
+      })
+        .select('employeeKey designation reviewStoreKey reviewerExceptionReason submissionHistory assignedAt dueAt updatedAt')
+        .sort({ updatedAt: -1 })
+        .limit(200)
+        .lean()
+      const employeeKeys = [...new Set(pending.map((item) => item.employeeKey))]
+      const users = employeeKeys.length
+        ? await AppUser.find({ employeeKey: { $in: employeeKeys } })
+          .select('employeeKey displayName homeStoreKey homeStoreName regionKey zoneKey')
+          .lean()
+        : []
+      const userByKey = new Map(users.map((user) => [user.employeeKey, user]))
+      response.json({
+        items: pending.map((item) => {
+          const user = userByKey.get(item.employeeKey)
+          const latestAttempt = item.submissionHistory?.at(-1)
+          return {
+            assignmentId: item._id.toString(),
+            employeeKey: item.employeeKey,
+            displayName: user?.displayName || item.employeeKey,
+            designation: item.designation,
+            storeKey: item.reviewStoreKey || user?.homeStoreKey || null,
+            storeName: user?.homeStoreName || null,
+            regionKey: user?.regionKey || null,
+            zoneKey: user?.zoneKey || null,
+            reasonCode: item.reviewerExceptionReason || 'no_eligible_store_reviewer',
+            attemptNumber: latestAttempt?.attemptNumber ?? 1,
+            submittedAt: latestAttempt?.submittedAt ?? item.updatedAt,
+            dueAt: item.dueAt ?? null,
+          }
+        }),
+      })
+    } catch {
+      response.status(503).json({ error: 'Pending reviewer exceptions could not be loaded.' })
+    }
+  })
+
+  router.post('/reviewer-exceptions/reconcile', authenticate, requireCsrf, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    const storeCode = typeof request.body?.storeCode === 'string' ? request.body.storeCode.trim() : ''
+    try {
+      const storeKeys = storeCode
+        ? [storeCode]
+        : await ConversionOjtAssignment.distinct('reviewStoreKey', {
+          status: 'submitted',
+          reviewerConfigurationPending: true,
+          reviewStoreKey: { $ne: null },
+        })
+      let updated = 0
+      let resolved = 0
+      let pendingException = 0
+      for (const key of storeKeys) {
+        if (!key) continue
+        const res = await reconcilePendingReviewerExceptionsForStore(key)
+        updated += res.updated
+        resolved += res.resolved
+        pendingException += res.pendingException
+      }
+      response.json({ reconciledStores: storeKeys.length, updated, resolved, pendingException })
+    } catch {
+      response.status(503).json({ error: 'Reviewer exception reconciliation failed.' })
     }
   })
 

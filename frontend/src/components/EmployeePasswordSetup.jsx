@@ -1,8 +1,17 @@
 import { useEffect, useState } from 'react'
 import { authApi } from '../services/api'
+import { ActionableErrorBanner } from './UiFeedback'
 
 function Brand() {
-  return <div className="brand"><span className="brand-mark" aria-hidden="true">V</span><span className="brand-copy"><strong>V-Mart | Digital Conversion OJT</strong><small>Secure password setup</small></span></div>
+  return (
+    <div className="brand">
+      <span className="brand-mark" aria-hidden="true">V</span>
+      <span className="brand-copy">
+        <strong>V-Mart | Digital Conversion OJT</strong>
+        <small>First-time password setup</small>
+      </span>
+    </div>
+  )
 }
 
 export default function EmployeePasswordSetup({ token, onComplete, onBack }) {
@@ -30,11 +39,11 @@ export default function EmployeePasswordSetup({ token, onComplete, onBack }) {
     event.preventDefault()
     setError('')
     if (password.length < 12 || password.length > 1024) {
-      setError('Password must be between 12 and 1024 characters.')
+      setError('Please choose a password that is at least 12 characters long.')
       return
     }
     if (password !== confirmation) {
-      setError('The passwords do not match.')
+      setError('Both password fields must match exactly.')
       return
     }
     setBusy(true)
@@ -49,26 +58,60 @@ export default function EmployeePasswordSetup({ token, onComplete, onBack }) {
     }
   }
 
-  return <main className="login-page"><section className="login-card">
-    <Brand />
-    <span className="dev-banner">ONE-TIME PASSWORD SETUP</span>
-    <h1>Create your password</h1>
-    {verification === 'checking' && <p role="status">Checking your setup link…</p>}
-    {verification === 'invalid' && <>
-      <div className="auth-error" role="alert">{error || 'This setup link is invalid, expired, or already used.'}</div>
-      <p>Ask your administrator to issue a new setup link.</p>
-      <button className="retry-button" type="button" onClick={onBack}>Back to sign in</button>
-    </>}
-    {verification === 'valid' && <>
-      <p>Choose a password with at least 12 characters. Your password is stored securely as a hash.</p>
-      {error && <div className="auth-error" role="alert">{error}</div>}
-      <form className="dev-admin-login" onSubmit={submit}>
-        <label htmlFor="new-password">New password</label>
-        <input id="new-password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} required value={password} onChange={(event) => setPassword(event.target.value)} />
-        <label htmlFor="confirm-password">Confirm new password</label>
-        <input id="confirm-password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} required value={confirmation} onChange={(event) => setConfirmation(event.target.value)} />
-        <button type="submit" disabled={busy || password.length < 12 || !confirmation}>{busy ? 'Saving password…' : 'Set password'}</button>
-      </form>
-    </>}
-  </section></main>
+  return (
+    <main className="login-page">
+      <section className="login-card">
+        <Brand />
+        <span className="dev-banner">ONE-TIME PASSWORD SETUP</span>
+        <h1>Create your account password</h1>
+        {verification === 'checking' && <p role="status">Verifying your one-time setup link…</p>}
+        {verification === 'invalid' && (
+          <>
+            <ActionableErrorBanner
+              error={error || 'This setup link has expired or has already been used.'}
+              context="your password setup link"
+            />
+            <p style={{ marginTop: 14 }}>
+              Ask your Super Admin to open <strong>Employee Management → Accounts &amp; Roles</strong> and click <strong>Issue Setup Link</strong> to send you a fresh link.
+            </p>
+            <button className="vm-btn" type="button" onClick={onBack}>Back to sign in</button>
+          </>
+        )}
+        {verification === 'valid' && (
+          <>
+            <p>Choose a password with at least <strong>12 characters</strong> (for example, a 3-word phrase you remember easily).</p>
+            <ActionableErrorBanner error={error} context="saving your password" onDismiss={() => setError('')} />
+            <form className="dev-admin-login" onSubmit={submit}>
+              <label htmlFor="new-password">New password (minimum 12 characters)</label>
+              <input
+                id="new-password"
+                type="password"
+                autoComplete="new-password"
+                minLength={12}
+                maxLength={1024}
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+              <small>Current length: {password.length} / 12 characters minimum</small>
+              <label htmlFor="confirm-password">Re-enter new password</label>
+              <input
+                id="confirm-password"
+                type="password"
+                autoComplete="new-password"
+                minLength={12}
+                maxLength={1024}
+                required
+                value={confirmation}
+                onChange={(event) => setConfirmation(event.target.value)}
+              />
+              <button type="submit" disabled={busy || password.length < 12 || !confirmation}>
+                {busy ? 'Saving password…' : 'Save password & continue'}
+              </button>
+            </form>
+          </>
+        )}
+      </section>
+    </main>
+  )
 }

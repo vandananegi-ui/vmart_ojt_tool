@@ -26,6 +26,7 @@ async function request(path, { method = 'GET', body } = {}) {
   if (!response.ok) {
     const error = new Error(data.error || `Request failed (${response.status}).`)
     error.status = response.status
+    error.code = data.code || null
     throw error
   }
   return data
@@ -92,6 +93,23 @@ export const adminApi = {
     if (status) query.set('status', status)
     return request(`/api/admin/ojt/assignments?${query.toString()}`)
   },
+  getOjtTemplateAudit: () => request('/api/admin/ojt/templates/audit'),
+  createOjtTemplate: (payload) => request('/api/admin/ojt/templates', {
+    method: 'POST',
+    body: payload,
+  }),
+  updateOjtTemplate: (id, payload) => request(`/api/admin/ojt/templates/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: payload,
+  }),
+  publishOjtTemplate: (id) => request(`/api/admin/ojt/templates/${encodeURIComponent(id)}/publish`, {
+    method: 'POST',
+    body: {},
+  }),
+  setOjtTemplateStatus: (id, status) => request(`/api/admin/ojt/templates/${encodeURIComponent(id)}/status`, {
+    method: 'POST',
+    body: { status },
+  }),
   createOjtAssignment: ({ employeeKey, assignmentType = 'initial', previousAssignmentId }) => request('/api/admin/ojt/assignments', {
     method: 'POST',
     body: {
@@ -131,6 +149,11 @@ export const adminApi = {
     method: 'POST',
     body: { roleCode, employeeKey, reason },
   }),
+  getReviewerExceptions: () => request('/api/admin/reviewer-exceptions'),
+  reconcileReviewerExceptions: (storeCode = '') => request('/api/admin/reviewer-exceptions/reconcile', {
+    method: 'POST',
+    body: storeCode ? { storeCode } : {},
+  }),
 }
 
 export const conversionApi = {
@@ -142,9 +165,42 @@ export const conversionApi = {
   markNotificationRead: (notificationId) => request(`/api/conversion/workspace/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'PUT', body: {} }),
   saveMyChecklistDraft: (responses) => request('/api/conversion/checklists/mine/draft', { method: 'PUT', body: { responses } }),
   submitMyChecklist: (responses) => request('/api/conversion/checklists/mine/submit', { method: 'POST', body: { responses } }),
+  getDashboardFilters: ({ zone = '', region = '' } = {}) => {
+    const query = new URLSearchParams()
+    if (zone) query.set('zone', zone)
+    if (region) query.set('region', region)
+    const qs = query.toString()
+    return request(`/api/conversion/dashboard/filters${qs ? `?${qs}` : ''}`)
+  },
+  getDashboardKpis: (filters = {}) => {
+    const query = new URLSearchParams()
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v) query.set(k, v)
+    })
+    const qs = query.toString()
+    return request(`/api/conversion/dashboard/kpis${qs ? `?${qs}` : ''}`)
+  },
   getPendingReviews: (queue) => request(`/api/conversion/checklists/reviews/mine${queue ? `?queue=${encodeURIComponent(queue)}` : ''}`),
-  submitReview: (assignmentId, { decision, comment = '', remarks = [] }) => request(`/api/conversion/checklists/reviews/${encodeURIComponent(assignmentId)}`, { method: 'POST', body: { decision, comment, remarks } }),
+  submitReview: (assignmentId, { decision, comment = '', remarks = [], correctedResponses }) => request(`/api/conversion/checklists/reviews/${encodeURIComponent(assignmentId)}`, {
+    method: 'POST',
+    body: { decision, comment, remarks, ...(correctedResponses ? { correctedResponses } : {}) },
+  }),
   getStoreResults: () => request('/api/conversion/checklists/reports/store'),
   getAssociateObservationResults: () => request('/api/conversion/checklists/observations/mine'),
-  getOrganisationResults: () => request('/api/conversion/checklists/reports/organisation'),
+  getOrganisationResults: (filters = {}) => {
+    const query = new URLSearchParams()
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v) query.set(k, v)
+    })
+    const qs = query.toString()
+    return request(`/api/conversion/checklists/reports/organisation${qs ? `?${qs}` : ''}`)
+  },
+  getScopedResults: (filters = {}) => {
+    const query = new URLSearchParams()
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v) query.set(k, v)
+    })
+    const qs = query.toString()
+    return request(`/api/conversion/checklists/reports/scoped${qs ? `?${qs}` : ''}`)
+  },
 }

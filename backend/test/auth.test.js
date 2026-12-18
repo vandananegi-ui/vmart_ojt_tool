@@ -30,7 +30,7 @@ import {
   processDueAssignmentNotifications,
   processDueRefreshers,
 } from '../src/services/ojtAssignmentService.js'
-import { resolveReviewChain } from '../src/services/conversionReviewService.js'
+import { resolveReviewChain, resolveReviewRouting } from '../src/services/conversionReviewService.js'
 import {
   LOCAL_TRANSITION_KEY,
   performLocalSuperAdminTransition,
@@ -2264,7 +2264,7 @@ describe('development authentication and authorization foundation', () => {
     assert.ok(deniedAudit)
   })
 
-  it('resolves reviewer chains from store-scoped role assignments and blocks ambiguous mappings', async () => {
+  it('resolves reviewer chains from store-scoped role assignments and supports multiple active store reviewers', async () => {
     await createStandaloneUser({ employeeKey: 'EMP-MAPPED-ASSOC' })
     await AppUser.updateOne({ employeeKey: 'EMP-MAPPED-ASSOC' }, { $set: { homeStoreKey: 'STORE-MAPPED' } })
     await seedReviewerDirectory('STORE-MAPPED')
@@ -2290,12 +2290,17 @@ describe('development authentication and authorization foundation', () => {
       grantSource: 'explicit-admin',
       status: 'active',
       grantedByEmployeeKey: 'TEST-HARNESS',
-      reason: 'Ambiguous reviewer mapping test fixture.',
+      reason: 'Second same-store Store Manager/ASM fixture.',
     })
-    chain = await resolveReviewChain({
+    const routing = await resolveReviewRouting({
       employeeKey: 'EMP-MAPPED-ASSOC', designation: 'associate', mockAuthEnabled: false,
     })
-    assert.equal(chain, null)
+    assert.equal(routing.status, 'resolved')
+    assert.equal(routing.storeKey, 'STORE-MAPPED')
+    assert.deepEqual(routing.eligibleReviewers, ['REVIEW-STORE-MANAGER-001', 'REVIEW-STORE-MANAGER-002'])
+    assert.deepEqual(routing.chain, [
+      { level: 'L1', reviewerEmployeeKey: 'REVIEW-STORE-MANAGER-001', storeKey: 'STORE-MAPPED' },
+    ])
 
     await AppUser.updateOne({ employeeKey: 'EMP-MAPPED-ASSOC' }, { $set: { homeStoreKey: null } })
     chain = await resolveReviewChain({
@@ -2447,7 +2452,7 @@ describe('development authentication and authorization foundation', () => {
     const unsupported = await standaloneRequest('/api/admin/users', {
       cookies: adminSession.cookies,
       method: 'POST',
-      body: { employeeKey: 'EMP-UNMAPPED-001', displayName: 'Unmapped Employee', designation: 'Regional Manager' },
+      body: { employeeKey: 'EMP-UNMAPPED-001', displayName: 'Unmapped Employee', designation: 'Security Guard' },
     })
     assert.equal(unsupported.response.status, 400)
     assert.equal(await AppUser.countDocuments({ employeeKey: 'EMP-UNMAPPED-001' }), 0)

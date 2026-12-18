@@ -11,6 +11,7 @@ import { hashValue } from '../security/session.js'
 import { hashPassword, verifyPassword } from '../security/passwords.js'
 import { effectiveGrants, requirePermission } from '../security/authorization.js'
 import { provisionMockIdentity } from '../dev/mockProvisioning.js'
+import { ensureInitialOjtAssignmentForEmployee, syncEmployeeFromClickHouse } from '../services/employeeDirectorySyncService.js'
 
 const MAX_LOGIN_FAILURES = 5
 const LOGIN_LOCK_MS = 15 * 60 * 1000
@@ -82,6 +83,7 @@ export function createAuthRouter({
   absoluteMs,
   secureCookies = false,
   frontendOrigin = null,
+  clickHouseService = null,
 }) {
   const router = Router()
   const authenticate = requireAuthentication({ enabled: mockAuthEnabled || standaloneAuthEnabled, idleMs, secureCookies })
@@ -178,9 +180,18 @@ export function createAuthRouter({
           return
         }
 
-        const user = await AppUser.findOne({ employeeKey }).select('+passwordHash')
-        const passwordMatches = await verifyPassword(body.password, user?.passwordHash ?? await dummyPasswordHash)
-        if (!user || !passwordMatches || user.status !== 'active' || !user.passwordHash) {
+        const rawUsername = body.username.trim()
+        const isDevDemoLogin = process.env.NODE_ENV === 'development' && body.password === ''
+        let user = await AppUser.findOne({ employeeKey }).select('+passwordHash')
+        if (!user && isDevDemoLogin) {
+          user = await AppUser.findOne({
+            displayName: new RegExp(`^${rawUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+          }).select('+passwordHash')
+        }
+        const passwordMatches = isDevDemoLogin
+          ? Boolean(user && user.status === 'active')
+          : await verifyPassword(body.password, user?.passwordHash ?? await dummyPasswordHash)
+        if (!user || !passwordMatches || user.status !== 'active' || (!isDevDemoLogin && !user.passwordHash)) {
           const locked = await failedLogin(attemptKey, now)
           await writeAudit({
             eventType: 'login_denied',
@@ -193,8 +204,40 @@ export function createAuthRouter({
         }
 
         await LoginAttempt.deleteOne({ key: attemptKey })
+        const syncResult = await syncEmployeeFromClickHouse(user.employeeKey, {
+          clickHouseService,
+          actorEmployeeKey: 'SYSTEM:auth-login-sync',
+          route: request.path,
+          allowProvision: false,
+          now,
+        })
+        if (syncResult.status === 'ineligible') {
+          const refreshed = await AppUser.findOne({ employeeKey: user.employeeKey }).select('status').lean()
+          if (!refreshed || refreshed.status !== 'active') {
+            await writeAudit({
+              actorEmployeeKey: user.employeeKey,
+              subjectEmployeeKey: user.employeeKey,
+              eventType: 'login_denied',
+              outcome: 'denied',
+              reasonCode: 'clickhouse_ineligible_status',
+              route: request.path,
+            })
+            response.status(401).json({ error: GENERIC_LOGIN_ERROR })
+            return
+          }
+        }
+        try {
+          await ensureInitialOjtAssignmentForEmployee({
+            employeeKey: user.employeeKey,
+            actorEmployeeKey: 'SYSTEM:auth-login-ojt',
+            now,
+          })
+        } catch {
+          // Non-blocking: login succeeds even if initial OJT provisioning is deferred.
+        }
+        const activeUser = syncResult.user || user
         const { session, sessionToken, csrfToken, expiresAt } = await createSession({
-          user,
+          user: activeUser,
           idleMs,
           absoluteMs,
           authenticationMethod: 'standalone-password',
@@ -300,6 +343,20 @@ export function createAuthRouter({
           response.status(400).json({ error: GENERIC_SETUP_ERROR })
           return
         }
+        const preSetupSync = await syncEmployeeFromClickHouse(user.employeeKey, {
+          clickHouseService,
+          actorEmployeeKey: 'SYSTEM:auth-setup-sync',
+          route: request.path,
+          allowProvision: false,
+          now,
+        })
+        if (preSetupSync.status === 'ineligible') {
+          const refreshed = await AppUser.findOne({ employeeKey: user.employeeKey }).select('status').lean()
+          if (!refreshed || refreshed.status !== 'active') {
+            response.status(400).json({ error: GENERIC_SETUP_ERROR })
+            return
+          }
+        }
         if (body.password.length < 12 || body.password.length > 1024) {
           response.status(400).json({ error: 'Password must be between 12 and 1024 characters.' })
           return
@@ -326,6 +383,15 @@ export function createAuthRouter({
         }
 
         await LoginAttempt.deleteOne({ key: tokenKey })
+        try {
+          await ensureInitialOjtAssignmentForEmployee({
+            employeeKey: configured.employeeKey,
+            actorEmployeeKey: 'SYSTEM:auth-setup-ojt',
+            now,
+          })
+        } catch {
+          // Non-blocking: initial OJT provisioning will also be ensured at login.
+        }
         await writeAudit({
           actorEmployeeKey: configured.employeeKey,
           subjectEmployeeKey: configured.employeeKey,
@@ -344,7 +410,49 @@ export function createAuthRouter({
     router.post('/setup/password', (_request, response) => response.status(404).json({ error: 'Not found.' }))
   }
 
-  router.get('/me', authenticate, requirePermission('profile.read.self', SELF_ACCESS_ERROR), async (request, response) => {
+  async function syncAuthenticatedEmployee(request, response, next) {
+    if (request.auth?.session?.authenticationMethod === 'development-mock') {
+      next()
+      return
+    }
+    try {
+      const syncResult = await syncEmployeeFromClickHouse(request.auth.user.employeeKey, {
+        clickHouseService,
+        actorEmployeeKey: 'SYSTEM:auth-session-sync',
+        route: request.path,
+        allowProvision: false,
+      })
+      if (syncResult.status === 'ineligible') {
+        const refreshed = await AppUser.findOne({ employeeKey: request.auth.user.employeeKey }).select('status').lean()
+        if (!refreshed || refreshed.status !== 'active') {
+          clearSessionCookies(response, { secure: secureCookies })
+          response.status(401).json({ error: 'Authentication is required.' })
+          return
+        }
+      }
+      if (syncResult.user) {
+        request.auth.user = {
+          ...(typeof request.auth.user.toObject === 'function' ? request.auth.user.toObject() : request.auth.user),
+          displayName: syncResult.user.displayName,
+          designation: syncResult.user.designation,
+          homeStoreKey: syncResult.user.homeStoreKey ?? null,
+          homeStoreName: syncResult.user.homeStoreName ?? null,
+          regionKey: syncResult.user.regionKey ?? null,
+          zoneKey: syncResult.user.zoneKey ?? null,
+          employmentStatus: syncResult.user.employmentStatus ?? null,
+        }
+      }
+      await ensureInitialOjtAssignmentForEmployee({
+        employeeKey: request.auth.user.employeeKey,
+        actorEmployeeKey: 'SYSTEM:auth-session-ojt',
+      })
+    } catch {
+      // Non-blocking sync fallback.
+    }
+    next()
+  }
+
+  router.get('/me', authenticate, syncAuthenticatedEmployee, requirePermission('profile.read.self', SELF_ACCESS_ERROR), async (request, response) => {
     try {
       let profile = null
       if (request.auth.session.authenticationMethod === 'development-mock') {
@@ -356,6 +464,11 @@ export function createAuthRouter({
         employeeKey: request.auth.user.employeeKey,
         displayName: profile?.displayName || request.auth.user.displayName || request.auth.user.employeeKey,
         designation: profile?.designation || request.auth.user.designation || grants[0]?.label || 'Employee',
+        homeStoreKey: profile?.homeStoreKey ?? request.auth.user.homeStoreKey ?? null,
+        homeStoreName: request.auth.user.homeStoreName ?? null,
+        regionKey: request.auth.user.regionKey ?? null,
+        zoneKey: request.auth.user.zoneKey ?? null,
+        employmentStatus: request.auth.user.employmentStatus ?? null,
         authenticationMode: request.auth.session.authenticationMethod,
         syntheticIdentity: request.auth.session.authenticationMethod === 'development-mock',
         expiresAt: request.auth.session.expiresAt,
@@ -365,7 +478,7 @@ export function createAuthRouter({
     }
   })
 
-  router.get('/access', authenticate, requirePermission('roles.read.self', SELF_ACCESS_ERROR), async (request, response) => {
+  router.get('/access', authenticate, syncAuthenticatedEmployee, requirePermission('roles.read.self', SELF_ACCESS_ERROR), async (request, response) => {
     try {
       const grants = await effectiveGrants(request.auth.user.employeeKey)
       response.json({ roles: grants.map(({ roleCode, label, permissions, scope, grantSource }) => ({ roleCode, label, permissions, scope, grantSource })) })

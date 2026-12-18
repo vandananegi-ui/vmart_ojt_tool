@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { conversionApi } from '../services/api'
+import { ActionableErrorBanner, PageHeader, StatusBadge } from './UiFeedback'
 
 function localDate(value) {
   return value ? new Date(value).toLocaleString() : ''
 }
 
-export default function EmployeeNotifications() {
+export default function EmployeeNotifications({ onNavigate }) {
   const [notifications, setNotifications] = useState([])
   const [unreadCount, setUnreadCount] = useState(0)
   const [page, setPage] = useState(1)
@@ -50,36 +51,84 @@ export default function EmployeeNotifications() {
     }
   }
 
-  return <section className="employee-notifications" aria-labelledby="employee-notifications-title" aria-live="polite">
-    <header className="role-catalog-heading">
-      <div>
-        <p className="eyebrow">Employee workspace</p>
-        <h2 id="employee-notifications-title">Notifications</h2>
-        <p className="role-catalog-copy">Application notifications for your own OJT assignments and review events. No email, SMS, or push delivery is configured.</p>
-      </div>
-      {!loading && <span className="role-chip">{unreadCount} unread</span>}
-    </header>
-    {loading && <div className="role-catalog-state" role="status">Loading notifications…</div>}
-    {!loading && error && <div className="role-catalog-state role-catalog-error" role="alert"><span>{error}</span><button className="retry-button" onClick={() => void load()}>Retry</button></div>}
-    {!loading && !error && !notifications.length && <div className="role-catalog-state">You have no OJT notifications.</div>}
-    {!loading && !error && notifications.length > 0 && <ul className="employee-notification-list">
-      {notifications.map((notification) => <li className={notification.readAt ? '' : 'notification-unread'} key={notification._id}>
-        <div>
-          <strong>{notification.title}</strong>
-          <p>{notification.message}</p>
-          <small>{localDate(notification.createdAt)}</small>
+  return (
+    <section style={{ display: 'grid', gap: 18 }} aria-labelledby="employee-notifications-title" aria-live="polite">
+      <PageHeader
+        eyebrow="In-App Alerts & Reminders"
+        titleId="employee-notifications-title"
+        title="Notifications"
+        subtitle="Stay updated on newly assigned OJT checklists, due-date reminders, returned feedback, and completed approvals."
+        actions={
+          <>
+            {!loading && <StatusBadge status={unreadCount > 0 ? 'pending' : 'active'} label={`${unreadCount} unread`} />}
+            {onNavigate && (
+              <button type="button" className="vm-btn-primary" onClick={() => onNavigate('my-ojt')}>
+                Open My Conversion OJT
+              </button>
+            )}
+          </>
+        }
+      />
+
+      {loading && <div className="vm-card" role="status">Loading notifications…</div>}
+      {!loading && error && (
+        <ActionableErrorBanner error={error} context="loading notifications" onRetry={() => void load()} />
+      )}
+      {!loading && !error && !notifications.length && (
+        <div className="vm-card">You are all caught up — no notifications yet.</div>
+      )}
+
+      {!loading && !error && notifications.length > 0 && (
+        <div style={{ display: 'grid', gap: 10 }}>
+          {notifications.map((notification) => {
+            const unread = !notification.readAt
+            return (
+              <article
+                key={notification._id}
+                className="vm-card"
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  borderColor: unread ? 'var(--primary-border)' : 'var(--border)',
+                  background: unread ? 'var(--primary-tint)' : 'var(--bg-surface)',
+                }}
+              >
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong>{notification.title}</strong>
+                    {unread && <StatusBadge status="pending" label="Unread" />}
+                  </div>
+                  <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-secondary)' }}>{notification.message}</p>
+                  <small className="vm-help-text">{localDate(notification.createdAt)}</small>
+                </div>
+                {unread && (
+                  <button
+                    type="button"
+                    className="vm-btn"
+                    disabled={busyId === notification._id}
+                    onClick={() => void markAsRead(notification._id)}
+                  >
+                    {busyId === notification._id ? 'Saving…' : 'Mark as read'}
+                  </button>
+                )}
+              </article>
+            )
+          })}
         </div>
-        {!notification.readAt && <button className="retry-button" disabled={busyId === notification._id} onClick={() => void markAsRead(notification._id)}>
-          {busyId === notification._id ? 'Saving…' : 'Mark as read'}
-        </button>}
-      </li>)}
-    </ul>}
-    {!loading && !error && totalPages > 1 && <div className="user-pagination">
-      <span>Page {page} of {totalPages}</span>
-      <div>
-        <button className="retry-button" type="button" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Previous</button>
-        <button className="retry-button" type="button" disabled={page >= totalPages} onClick={() => setPage((current) => current + 1)}>Next</button>
-      </div>
-    </div>}
-  </section>
+      )}
+
+      {!loading && !error && totalPages > 1 && (
+        <div className="user-pagination">
+          <span>Page {page} of {totalPages}</span>
+          <div>
+            <button className="retry-button" type="button" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Previous</button>
+            <button className="retry-button" type="button" disabled={page >= totalPages} onClick={() => setPage((current) => current + 1)}>Next</button>
+          </div>
+        </div>
+      )}
+    </section>
+  )
 }

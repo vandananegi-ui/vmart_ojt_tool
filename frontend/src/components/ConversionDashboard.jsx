@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { conversionApi } from '../services/api'
+import { formatOjtStatus, getOjtNextAction } from '../utils/statusLabels'
+import { ActionableErrorBanner, PageHeader, StatusBadge } from './UiFeedback'
 
 function localDate(value) {
   return value ? new Date(value).toLocaleDateString() : 'Not available'
 }
 
-function readableStatus(value) {
-  return value?.replaceAll('_', ' ') || 'Assigned'
-}
-
-export default function ConversionDashboard() {
+export default function ConversionDashboard({ onNavigate }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -31,50 +29,153 @@ export default function ConversionDashboard() {
     return () => window.clearTimeout(task)
   }, [load])
 
-  return <section className="conversion-dashboard" aria-labelledby="conversion-dashboard-title" aria-live="polite">
-    <header className="conversion-dashboard-heading">
-      <div>
-        <p className="eyebrow">{data?.employee?.designation || 'Employee'} workspace</p>
-        <h2 id="conversion-dashboard-title">Conversion OJT Dashboard</h2>
-        <p className="role-catalog-copy">Your assigned checklist, due date, progress, and completed OJT cycles.</p>
-      </div>
-    </header>
+  return (
+    <section style={{ display: 'grid', gap: 20 }} aria-labelledby="conversion-dashboard-title" aria-live="polite">
+      <PageHeader
+        eyebrow={`${data?.employee?.designation || 'Employee'} Workspace`}
+        titleId="conversion-dashboard-title"
+        title="My Conversion OJT Overview"
+        subtitle="See your active checklist, due date, next step, and past completed OJT results at a glance."
+        actions={
+          onNavigate && (
+            <button type="button" className="vm-btn-primary" onClick={() => onNavigate('my-ojt')}>
+              <span className="material-symbols-outlined" aria-hidden="true">fact_check</span>
+              <span>Open My Conversion OJT</span>
+            </button>
+          )
+        }
+      />
 
-    {loading && <div className="role-catalog-state" role="status">Loading dashboard…</div>}
-    {!loading && error && <div className="role-catalog-state role-catalog-error" role="alert"><span>{error}</span><button className="retry-button" onClick={() => void load()}>Retry</button></div>}
-    {!loading && !error && data && <>
-      <div className="conversion-dashboard-metrics">
-        <article className="dashboard-metric-card"><span>Employee</span><strong>{data.employee.displayName}</strong><small>{data.employee.designation}</small></article>
-        <article className="dashboard-metric-card"><span>Pending assignments</span><strong>{data.pendingAssignments}</strong><small>Based on your account records</small></article>
-        <article className="dashboard-metric-card"><span>Completed cycles</span><strong>{data.completedCycles}</strong><small>Retained OJT history</small></article>
-        <article className="dashboard-metric-card"><span>Unread notifications</span><strong>{data.unreadNotifications}</strong><small>Application notifications only</small></article>
-        <article className="dashboard-metric-card"><span>Latest completed result</span><strong>{data.latestResult?.outcome || 'Not available'}</strong><small>{data.latestResult ? `${data.latestResult.percentage}% · ${data.latestResult.totalMarks}/${data.latestResult.maxMarks}` : 'Available after approval'}</small></article>
-      </div>
+      {loading && <div className="vm-card" role="status">Loading your OJT dashboard…</div>}
+      {!loading && error && (
+        <ActionableErrorBanner error={error} context="loading your dashboard" onRetry={() => void load()} />
+      )}
 
-      {!data.currentAssignment
-        ? <section className="dashboard-report-card">
-          <h3>No current Conversion OJT</h3>
-          <p className="role-catalog-copy">No Conversion OJT has been assigned to you yet. Your assignment will appear here once it is created.</p>
-          {data.lastSuccessfulCompletionAt && <p className="role-catalog-copy">Last successful completion: {localDate(data.lastSuccessfulCompletionAt)}.</p>}
-          {data.nextRefresherEligibleAt && <p className="role-catalog-copy">Next refresher eligibility date: {localDate(data.nextRefresherEligibleAt)}.</p>}
-        </section>
-        : <section className="dashboard-report-card" aria-labelledby="current-assignment-title">
-          <div className="dashboard-report-heading">
-            <div><p className="eyebrow">{data.currentAssignment.assignmentType === 'refresher' ? 'Refresher cycle' : 'Initial cycle'}</p><h3 id="current-assignment-title">{data.currentAssignment.title}</h3></div>
-            <span className="role-chip">{readableStatus(data.currentAssignment.status)}</span>
+      {!loading && !error && data && (
+        <>
+          <div className="vm-kpi-strip">
+            <article className="vm-kpi-card">
+              <span className="vm-kpi-label">Team Member</span>
+              <strong className="vm-kpi-value" style={{ fontSize: 22 }}>{data.employee.displayName}</strong>
+              <span className="vm-kpi-hint">{data.employee.designation}</span>
+            </article>
+            <article className="vm-kpi-card tone-info">
+              <span className="vm-kpi-label">Pending OJT</span>
+              <strong className="vm-kpi-value">{data.pendingAssignments}</strong>
+              <span className="vm-kpi-hint">Active checklists to complete</span>
+            </article>
+            <article className="vm-kpi-card tone-success">
+              <span className="vm-kpi-label">Completed Cycles</span>
+              <strong className="vm-kpi-value">{data.completedCycles}</strong>
+              <span className="vm-kpi-hint">Saved permanently in History</span>
+            </article>
+            <article className="vm-kpi-card tone-warning">
+              <span className="vm-kpi-label">Unread Alerts</span>
+              <strong className="vm-kpi-value">{data.unreadNotifications}</strong>
+              <span className="vm-kpi-hint">
+                {onNavigate && data.unreadNotifications > 0 ? (
+                  <button type="button" className="vm-btn vm-btn-ghost" style={{ padding: 0, minHeight: 'auto' }} onClick={() => onNavigate('notifications')}>
+                    View alerts →
+                  </button>
+                ) : 'In-app reminders & feedback'}
+              </span>
+            </article>
+            <article className="vm-kpi-card">
+              <span className="vm-kpi-label">Latest Approved Result</span>
+              <strong className="vm-kpi-value" style={{ fontSize: 22 }}>
+                {data.latestResult?.outcome ? formatOjtStatus(data.latestResult.outcome) : 'Pending'}
+              </strong>
+              <span className="vm-kpi-hint">
+                {data.latestResult
+                  ? `${data.latestResult.percentage}% · ${data.latestResult.totalMarks}/${data.latestResult.maxMarks} marks`
+                  : 'Shown after reviewer approval'}
+              </span>
+            </article>
           </div>
-          <dl className="ojt-dashboard-details">
-            <div><dt>Assigned</dt><dd>{localDate(data.currentAssignment.assignedAt)}</dd></div>
-            <div><dt>Due date</dt><dd>{localDate(data.currentAssignment.dueAt)}</dd></div>
-            <div><dt>Time remaining</dt><dd>{data.currentAssignment.overdue ? 'Overdue' : `${Math.max(data.currentAssignment.daysRemaining ?? 0, 0)} calendar days`}</dd></div>
-            <div><dt>Checklist progress</dt><dd>{data.currentAssignment.completionPercentage}%</dd></div>
-            <div><dt>Review status</dt><dd>{data.currentAssignment.reviewLevel ? `Awaiting ${data.currentAssignment.reviewLevel} review` : readableStatus(data.currentAssignment.status)}</dd></div>
-            <div><dt>Latest result</dt><dd>{data.currentAssignment.latestResult
-              ? `${data.currentAssignment.latestResult.outcome} · ${data.currentAssignment.latestResult.percentage}%`
-              : 'Not available yet'}</dd></div>
-          </dl>
-          <p className="role-catalog-copy">The final result is calculated by the backend and is available only after the required review workflow is complete.</p>
-        </section>}
-    </>}
-  </section>
+
+          {!data.currentAssignment ? (
+            <section className="vm-card" style={{ display: 'grid', gap: 10 }}>
+              <h3 style={{ margin: 0 }}>No Active Conversion OJT Right Now</h3>
+              <p className="vm-help-text" style={{ margin: 0, fontSize: 15 }}>
+                You do not have an open Conversion OJT checklist at the moment. When your administrator assigns one, it will appear here automatically.
+              </p>
+              {data.lastSuccessfulCompletionAt && (
+                <p className="vm-help-text" style={{ margin: 0 }}>
+                  Last completed cycle: <strong>{localDate(data.lastSuccessfulCompletionAt)}</strong>
+                </p>
+              )}
+              {data.nextRefresherEligibleAt && (
+                <p className="vm-help-text" style={{ margin: 0 }}>
+                  Next refresher eligible from: <strong>{localDate(data.nextRefresherEligibleAt)}</strong>
+                </p>
+              )}
+            </section>
+          ) : (
+            <section className="vm-card" aria-labelledby="current-assignment-title" style={{ display: 'grid', gap: 16 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+                <div>
+                  <p className="vm-eyebrow">{data.currentAssignment.assignmentType === 'refresher' ? 'Refresher Cycle' : 'Initial OJT Cycle'}</p>
+                  <h3 id="current-assignment-title" style={{ margin: 0, fontSize: 21 }}>{data.currentAssignment.title}</h3>
+                </div>
+                <StatusBadge
+                  status={data.currentAssignment.overdue ? 'overdue' : data.currentAssignment.status}
+                  label={data.currentAssignment.overdue ? 'Overdue' : formatOjtStatus(data.currentAssignment.status)}
+                />
+              </div>
+
+              <div className={data.currentAssignment.status === 'returned' ? 'vm-warning-callout' : 'vm-info-callout'}>
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  {data.currentAssignment.status === 'returned' ? 'reply' : 'tips_and_updates'}
+                </span>
+                <div>
+                  <strong>What to do next:</strong> {getOjtNextAction(data.currentAssignment.status)}
+                </div>
+              </div>
+
+              <div className="vm-form-grid">
+                <div className="vm-card-muted">
+                  <div className="vm-help-text">Assigned On</div>
+                  <strong>{localDate(data.currentAssignment.assignedAt)}</strong>
+                </div>
+                <div className="vm-card-muted">
+                  <div className="vm-help-text">Due Date</div>
+                  <strong>{localDate(data.currentAssignment.dueAt)}</strong>
+                  <div className="vm-help-text">
+                    {data.currentAssignment.overdue
+                      ? 'Past due date — submit as soon as possible'
+                      : `${Math.max(data.currentAssignment.daysRemaining ?? 0, 0)} calendar days left`}
+                  </div>
+                </div>
+                <div className="vm-card-muted">
+                  <div className="vm-help-text">Checklist Progress</div>
+                  <strong>{data.currentAssignment.completionPercentage}% answered</strong>
+                </div>
+                <div className="vm-card-muted">
+                  <div className="vm-help-text">Final Score &amp; Result</div>
+                  <strong>
+                    {data.currentAssignment.latestResult
+                      ? `${formatOjtStatus(data.currentAssignment.latestResult.outcome)} · ${data.currentAssignment.latestResult.percentage}%`
+                      : 'Hidden until all approvals finish'}
+                  </strong>
+                </div>
+              </div>
+
+              {onNavigate && (
+                <div>
+                  <button type="button" className="vm-btn-primary" onClick={() => onNavigate('my-ojt')}>
+                    <span className="material-symbols-outlined" aria-hidden="true">edit_note</span>
+                    <span>
+                      {data.currentAssignment.status === 'returned'
+                        ? 'Review Remarks & Resubmit Checklist'
+                        : 'Go to My Conversion OJT Checklist'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
+    </section>
+  )
 }

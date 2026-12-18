@@ -293,5 +293,203 @@ export function createOjtAdminRouter({ mockAuthEnabled, idleMs, secureCookies = 
     }
   })
 
+  router.get('/templates/audit', requirePermission('training.content.manage'), async (_request, response) => {
+    try {
+      const events = await AuditLog.find({
+        eventType: { $in: ['template_created', 'template_updated', 'template_published', 'template_status_changed'] },
+      })
+        .sort({ occurredAt: -1 })
+        .limit(25)
+        .lean()
+      response.json({
+        items: events.map((event) => ({
+          id: event._id.toString(),
+          eventType: event.eventType,
+          actorEmployeeKey: event.actorEmployeeKey,
+          occurredAt: event.occurredAt,
+          metadata: event.metadata ?? {},
+        })),
+      })
+    } catch {
+      response.status(503).json({ error: 'Unable to load template audit history.' })
+    }
+  })
+
+  router.post('/templates', requirePermission('training.content.manage'), async (request, response) => {
+    const body = request.body
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      response.status(400).json({ error: 'Template payload must be an object.' })
+      return
+    }
+    const designation = body.designation
+    if (!['associate', 'floor_manager'].includes(designation)) {
+      response.status(400).json({ error: 'Designation must be associate or floor_manager.' })
+      return
+    }
+    const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : 'Conversion OJT'
+    const passThresholdPercentage = Number(body.passThresholdPercentage ?? 80)
+    if (!Number.isFinite(passThresholdPercentage) || passThresholdPercentage < 1 || passThresholdPercentage > 100) {
+      response.status(400).json({ error: 'Pass threshold percentage must be between 1 and 100.' })
+      return
+    }
+    const rawItems = Array.isArray(body.items) ? body.items : []
+    if (rawItems.length === 0) {
+      response.status(400).json({ error: 'Template must include at least one observation item.' })
+      return
+    }
+    const items = []
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const item = rawItems[i]
+      const wording = typeof item?.wording === 'string' ? item.wording.trim() : ''
+      if (!wording) {
+        response.status(400).json({ error: `Observation ${i + 1} is missing wording.` })
+        return
+      }
+      items.push({
+        itemKey: typeof item.itemKey === 'string' && item.itemKey.trim() ? item.itemKey.trim() : `obs-${i + 1}`,
+        originalSerial: i + 1,
+        order: i + 1,
+        diloSlot: typeof item.diloSlot === 'string' && item.diloSlot.trim() ? item.diloSlot.trim() : null,
+        wording,
+        hasRemarks: item.hasRemarks !== false,
+      })
+    }
+
+    try {
+      const latest = await ConversionChecklistTemplate.findOne({ designation }).sort({ version: -1 }).lean()
+      const nextVersion = (latest?.version ?? 0) + 1
+      const code = `conversion-${designation.replace('_', '-')}-v${nextVersion}`
+      const created = await ConversionChecklistTemplate.create({
+        code,
+        program: 'conversion',
+        designation,
+        version: nextVersion,
+        status: 'draft',
+        title,
+        sections: [{ name: 'Observations', order: 1, items }],
+        items,
+        evaluationScale: [
+          { option: 'Always', marks: 2 },
+          { option: 'Sometimes', marks: 1 },
+          { option: 'Never', marks: 0 },
+        ],
+        maxMarksPerObservation: 2,
+        passThresholdPercentage,
+        scoredObservationCountConfirmed: true,
+        sourceWorkbookTitle: title,
+      })
+      await AuditLog.create({
+        actorEmployeeKey: request.auth.user.employeeKey,
+        eventType: 'template_created',
+        outcome: 'allowed',
+        route: request.path,
+        metadata: { templateId: created._id.toString(), code: created.code, designation, version: nextVersion, itemCount: items.length },
+      })
+      response.status(201).json({ template: created })
+    } catch {
+      response.status(503).json({ error: 'Unable to create assessment template.' })
+    }
+  })
+
+  router.put('/templates/:id', requirePermission('training.content.manage'), async (request, response) => {
+    const template = await ConversionChecklistTemplate.findById(request.params.id)
+    if (!template) {
+      response.status(404).json({ error: 'Assessment template not found.' })
+      return
+    }
+    if (template.status !== 'draft') {
+      response.status(400).json({ error: 'Only draft templates can be edited. Publish a new version instead.' })
+      return
+    }
+    const body = request.body || {}
+    const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : template.title
+    const passThresholdPercentage = Number(body.passThresholdPercentage ?? template.passThresholdPercentage)
+    if (!Number.isFinite(passThresholdPercentage) || passThresholdPercentage < 1 || passThresholdPercentage > 100) {
+      response.status(400).json({ error: 'Pass threshold percentage must be between 1 and 100.' })
+      return
+    }
+    const rawItems = Array.isArray(body.items) ? body.items : template.items
+    if (rawItems.length === 0) {
+      response.status(400).json({ error: 'Template must include at least one observation item.' })
+      return
+    }
+    const items = rawItems.map((item, i) => ({
+      itemKey: typeof item?.itemKey === 'string' && item.itemKey.trim() ? item.itemKey.trim() : `obs-${i + 1}`,
+      originalSerial: i + 1,
+      order: i + 1,
+      diloSlot: typeof item?.diloSlot === 'string' && item.diloSlot.trim() ? item.diloSlot.trim() : null,
+      wording: String(item?.wording ?? '').trim(),
+      hasRemarks: item?.hasRemarks !== false,
+    }))
+    if (items.some((item) => !item.wording)) {
+      response.status(400).json({ error: 'All observations must have non-empty wording.' })
+      return
+    }
+
+    template.title = title
+    template.passThresholdPercentage = passThresholdPercentage
+    template.items = items
+    template.sections = [{ name: 'Observations', order: 1, items }]
+    template.scoredObservationCountConfirmed = true
+    await template.save()
+
+    await AuditLog.create({
+      actorEmployeeKey: request.auth.user.employeeKey,
+      eventType: 'template_updated',
+      outcome: 'allowed',
+      route: request.path,
+      metadata: { templateId: template._id.toString(), code: template.code, itemCount: items.length },
+    })
+    response.json({ template })
+  })
+
+  router.post('/templates/:id/publish', requirePermission('training.content.manage'), async (request, response) => {
+    const template = await ConversionChecklistTemplate.findById(request.params.id)
+    if (!template) {
+      response.status(404).json({ error: 'Assessment template not found.' })
+      return
+    }
+    if (!template.items || template.items.length === 0) {
+      response.status(400).json({ error: 'Cannot publish an empty template.' })
+      return
+    }
+    template.status = 'published'
+    template.scoredObservationCountConfirmed = true
+    await template.save()
+
+    await AuditLog.create({
+      actorEmployeeKey: request.auth.user.employeeKey,
+      eventType: 'template_published',
+      outcome: 'allowed',
+      route: request.path,
+      metadata: { templateId: template._id.toString(), code: template.code, version: template.version },
+    })
+    response.json({ template })
+  })
+
+  router.post('/templates/:id/status', requirePermission('training.content.manage'), async (request, response) => {
+    const nextStatus = request.body?.status
+    if (!['published', 'retired'].includes(nextStatus)) {
+      response.status(400).json({ error: 'Status must be published or retired.' })
+      return
+    }
+    const template = await ConversionChecklistTemplate.findById(request.params.id)
+    if (!template) {
+      response.status(404).json({ error: 'Assessment template not found.' })
+      return
+    }
+    template.status = nextStatus
+    await template.save()
+
+    await AuditLog.create({
+      actorEmployeeKey: request.auth.user.employeeKey,
+      eventType: 'template_status_changed',
+      outcome: 'allowed',
+      route: request.path,
+      metadata: { templateId: template._id.toString(), code: template.code, status: nextStatus },
+    })
+    response.json({ template })
+  })
+
   return router
 }
