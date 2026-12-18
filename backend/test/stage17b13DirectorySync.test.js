@@ -483,8 +483,31 @@ describe('Stage 1.7B.13 automatic access, reviewer routing, and scoped dashboard
     assert.deepEqual(smAccess.body.roles.map((r) => r.roleCode), ['store-manager'])
     assert.deepEqual(smAccess.body.roles[0].scope, { type: 'store', id: 'ST-AUTO' })
 
-    // Zonal Trainer cannot use passwordless Employee Code login
+    // Zonal Trainer cannot use passwordless Employee Code login without explicit Super Admin assignment
     const ztRes = await loginAs('EMP-ZT-NORTH', '')
     assert.equal(ztRes.response.status, 401)
+
+    // Super Admin assigns Zonal Trainer via leadership-assignments -> now they can sign in and see their zone dashboard
+    await seedUser({ employeeKey: 'EMP-ADMIN', displayName: 'Super Admin', designation: 'Super Admin', roleCode: 'super-admin', scope: { type: 'platform', id: 'VMART' }, grantSource: 'explicit-admin' })
+    const admin = await loginAs('EMP-ADMIN')
+    const bulkRes = await api('/api/admin/leadership-assignments', {
+      method: 'POST',
+      cookies: admin.cookies,
+      body: {
+        roleCode: 'zonal-trainer',
+        scopeId: 'ZONE-NORTH',
+        employeeKeys: ['EMP-ZT-NORTH'],
+        reason: 'Assigned via Leadership tab',
+      },
+    })
+    assert.equal(bulkRes.response.status, 201)
+    assert.equal(bulkRes.body.summary.assigned, 1)
+
+    // Clear passwordHash on EMP-ZT-NORTH to simulate a fresh leadership-assigned user logging in with Employee Code
+    await AppUser.updateOne({ employeeKey: 'EMP-ZT-NORTH' }, { $unset: { passwordHash: '' } })
+    const ztAllowed = await loginAs('EMP-ZT-NORTH', '')
+    assert.equal(ztAllowed.response.status, 200)
+    const ztAccess = await api('/api/auth/access', { cookies: ztAllowed.cookies })
+    assert.deepEqual(ztAccess.body.roles.map((r) => r.roleCode), ['zonal-trainer'])
   })
 })

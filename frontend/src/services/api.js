@@ -154,6 +154,10 @@ export const adminApi = {
     method: 'POST',
     body: storeCode ? { storeCode } : {},
   }),
+  assignLeadershipRoles: ({ roleCode, scopeId, employeeKeys, reason }) => request('/api/admin/leadership-assignments', {
+    method: 'POST',
+    body: { roleCode, scopeId, employeeKeys, reason },
+  }),
 }
 
 export const conversionApi = {

@@ -193,10 +193,23 @@ export function createAuthRouter({
             now,
           })
           const allowedAutoRoles = new Set(['associate', 'floor-manager', 'store-manager'])
+          const explicitLeadershipGrant = syncResult.user
+            ? await AppUser.db.model('RoleAssignment').exists({
+              employeeKey: syncResult.user.employeeKey,
+              roleCode: { $in: ['regional-manager', 'zonal-trainer', 'ld-admin'] },
+              status: 'active',
+              revokedAt: null,
+            })
+            : false
+          const isExplicitLeadershipWithoutPassword = Boolean(
+            explicitLeadershipGrant
+            && syncResult.user?.status === 'active'
+            && !syncResult.user?.passwordHash,
+          )
           if (syncResult.status !== 'synced'
             || !syncResult.user
             || syncResult.user.status !== 'active'
-            || !allowedAutoRoles.has(syncResult.mapping?.roleCode)) {
+            || (!allowedAutoRoles.has(syncResult.mapping?.roleCode) && !isExplicitLeadershipWithoutPassword)) {
             await writeAudit({
               actorEmployeeKey: employeeKey,
               subjectEmployeeKey: employeeKey,

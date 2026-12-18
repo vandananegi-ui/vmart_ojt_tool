@@ -1749,6 +1749,187 @@ export function createAdminRouter({ mockAuthEnabled, standaloneAuthEnabled = fal
     }
   })
 
+  router.post('/leadership-assignments', authenticate, requireCsrf, requirePermission(ROLE_ADMIN_PERMISSION), async (request, response) => {
+    const body = request.body || {}
+    const roleCode = typeof body.roleCode === 'string' ? body.roleCode.trim() : ''
+    const scopeIdInput = typeof body.scopeId === 'string' ? body.scopeId.trim() : ''
+    const reason = typeof body.reason === 'string' && body.reason.trim()
+      ? body.reason.trim().slice(0, 240)
+      : 'Assigned via Super Admin leadership & admin role assignment.'
+
+    const allowedRoles = {
+      'regional-manager': { scopeType: 'region', designation: 'Regional Manager' },
+      'zonal-trainer': { scopeType: 'zone', designation: 'Zonal Trainer' },
+      'ld-admin': { scopeType: 'organisation', designation: 'L&D Admin' },
+    }
+    const roleMeta = allowedRoles[roleCode]
+    if (!roleMeta) {
+      response.status(400).json({ error: 'Select Regional Manager, Zonal Trainer, or L&D Admin.' })
+      return
+    }
+
+    const rawKeys = Array.isArray(body.employeeKeys) ? body.employeeKeys : []
+    const employeeKeys = [...new Set(
+      rawKeys
+        .map((k) => (typeof k === 'string' ? k.trim().toUpperCase() : ''))
+        .filter((k) => k.length > 0 && k.length <= 120),
+    )]
+    if (employeeKeys.length === 0) {
+      response.status(400).json({ error: 'Provide at least one employee code.' })
+      return
+    }
+    if (employeeKeys.length > 500) {
+      response.status(400).json({ error: 'Upload or enter at most 500 employee codes at a time.' })
+      return
+    }
+
+    const roleDef = mockRoleDefinitions.find((r) => r.code === roleCode)
+    if (roleDef) {
+      await RoleDefinition.updateOne({ code: roleCode }, { $setOnInsert: roleDef }, { upsert: true })
+    }
+
+    const actorEmployeeKey = request.auth.user.employeeKey
+    const occurredAt = new Date()
+    const results = []
+    let assigned = 0
+    let alreadyAssigned = 0
+    let failed = 0
+
+    for (const employeeKey of employeeKeys) {
+      try {
+        let user = await AppUser.findOne({ employeeKey }).lean()
+        let emp = null
+        if (clickHouseService?.employeeLookup) {
+          const lookup = await clickHouseService.employeeLookup.lookupByEmployeeCode(employeeKey)
+          if (lookup.status === 'found' && lookup.employee) {
+            if (!lookup.eligibility?.eligible) {
+              failed += 1
+              results.push({ employeeKey, status: 'failed', reason: `Ineligible employment status (${lookup.employee.EMPLOYMENT_STATUS || 'unknown'}).` })
+              continue
+            }
+            emp = lookup.employee
+          } else if (!user) {
+            failed += 1
+            results.push({ employeeKey, status: 'failed', reason: 'Employee code not found in ClickHouse directory.' })
+            continue
+          }
+        } else if (!user) {
+          failed += 1
+          results.push({ employeeKey, status: 'failed', reason: 'Employee account does not exist and ClickHouse directory is unavailable.' })
+          continue
+        }
+
+        const resolvedScopeId = roleCode === 'ld-admin'
+          ? 'VMART'
+          : (scopeIdInput
+            || (roleCode === 'regional-manager' ? (emp?.REGION || user?.regionKey || '').trim() : (emp?.ZONE || user?.zoneKey || '').trim()))
+
+        if (!resolvedScopeId) {
+          failed += 1
+          results.push({ employeeKey, status: 'failed', reason: `Missing ${roleMeta.scopeType} scope for ${roleCode}.` })
+          continue
+        }
+
+        if (!user) {
+          user = (await AppUser.create({
+            employeeKey,
+            identityLinks: [{ issuer: 'urn:vmart:standalone-password', subject: employeeKey }],
+            displayName: (emp?.EMPLOYEE_NAME || employeeKey).trim(),
+            designation: roleMeta.designation,
+            homeStoreKey: (emp?.STORE_CODE || '').trim() || null,
+            homeStoreName: (emp?.STORE_NAME || '').trim() || null,
+            regionKey: (emp?.REGION || '').trim() || null,
+            zoneKey: (emp?.ZONE || '').trim() || null,
+            employmentStatus: (emp?.EMPLOYMENT_STATUS || '').trim() || null,
+            directorySyncedAt: occurredAt,
+            status: 'active',
+            authorizationVersion: 1,
+          })).toObject()
+        } else if (emp) {
+          await AppUser.updateOne(
+            { _id: user._id },
+            {
+              $set: {
+                homeStoreKey: (emp.STORE_CODE || '').trim() || user.homeStoreKey || null,
+                homeStoreName: (emp.STORE_NAME || '').trim() || user.homeStoreName || null,
+                regionKey: (emp.REGION || '').trim() || user.regionKey || null,
+                zoneKey: (emp.ZONE || '').trim() || user.zoneKey || null,
+                employmentStatus: (emp.EMPLOYMENT_STATUS || '').trim() || user.employmentStatus || null,
+                directorySyncedAt: occurredAt,
+              },
+            },
+          )
+        }
+
+        const existingGrant = await RoleAssignment.findOne({
+          employeeKey,
+          roleCode,
+          'scope.type': roleMeta.scopeType,
+          'scope.id': resolvedScopeId,
+          status: 'active',
+          revokedAt: null,
+        }).lean()
+
+        if (existingGrant) {
+          alreadyAssigned += 1
+          results.push({ employeeKey, status: 'already_assigned', scope: `${roleMeta.scopeType}: ${resolvedScopeId}` })
+          continue
+        }
+
+        const auditEvent = createRoleAuditEvent({
+          actorEmployeeKey,
+          subjectEmployeeKey: employeeKey,
+          eventType: 'role_granted',
+          reasonCode: 'leadership_bulk_assigned',
+          route: request.path,
+          roleCode,
+          scopeType: roleMeta.scopeType,
+          scopeId: resolvedScopeId,
+          occurredAt,
+        })
+        const historyEvent = {
+          eventId: auditEvent.eventId,
+          action: 'granted',
+          newScope: { type: roleMeta.scopeType, id: resolvedScopeId },
+          actorEmployeeKey,
+          reason,
+          occurredAt,
+          auditEvent,
+        }
+        const assignment = await RoleAssignment.create({
+          employeeKey,
+          roleCode,
+          scope: { type: roleMeta.scopeType, id: resolvedScopeId },
+          status: 'active',
+          grantSource: 'explicit-admin',
+          grantedByEmployeeKey: actorEmployeeKey,
+          reason,
+          assignedAt: occurredAt,
+          history: [historyEvent],
+        })
+        await Promise.all([
+          persistRoleAuditProjection(auditEvent),
+          persistRoleHistoryProjection({
+            ...historyEvent,
+            assignmentId: assignment._id,
+            employeeKey,
+            roleCode,
+          }),
+        ])
+        assigned += 1
+        results.push({ employeeKey, status: 'assigned', scope: `${roleMeta.scopeType}: ${resolvedScopeId}` })
+      } catch {
+        failed += 1
+        results.push({ employeeKey, status: 'failed', reason: 'Unexpected error while assigning role.' })
+      }
+    }
+
+    response.status(201).json({
+      summary: { total: employeeKeys.length, assigned, alreadyAssigned, failed },
+      results,
+    })
+  })
+
   router.get('/reviewer-exceptions', authenticate, requirePermission(ROLE_ADMIN_PERMISSION), async (_request, response) => {
     try {
       const pending = await ConversionOjtAssignment.find({

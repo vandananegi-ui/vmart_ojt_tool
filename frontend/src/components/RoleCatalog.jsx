@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { adminApi } from '../services/api'
 import UserManagement from './UserManagement'
 import ClickHouseDirectoryPanel from './ClickHouseDirectoryPanel'
+import LeadershipAssignmentPanel from './LeadershipAssignmentPanel'
 import { PERMISSION_LABELS, ROLE_GUIDES, getScopeLabel } from '../utils/plainLanguage'
 import { ActionableErrorBanner, PageHeader, StatusBadge, SuccessBanner } from './UiFeedback'
 
@@ -184,6 +185,14 @@ export default function RoleCatalog() {
         </button>
         <button
           type="button"
+          className={`vm-tab ${activeTab === 'leadership' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('leadership')}
+        >
+          <span className="material-symbols-outlined" aria-hidden="true">upload_file</span>
+          <span>Leadership &amp; Admin Roles</span>
+        </button>
+        <button
+          type="button"
           className={`vm-tab ${activeTab === 'roles' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('roles')}
         >
@@ -194,6 +203,7 @@ export default function RoleCatalog() {
 
       {activeTab === 'accounts' && <UserManagement roles={roles} showDirectory={false} />}
       {activeTab === 'directory' && <ClickHouseDirectoryPanel />}
+      {activeTab === 'leadership' && <LeadershipAssignmentPanel />}
 
       {activeTab === 'roles' && (
         <div style={{ display: 'grid', gap: 20 }}>
