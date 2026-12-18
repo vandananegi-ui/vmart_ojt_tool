@@ -182,6 +182,66 @@ export function createAuthRouter({
 
         const rawUsername = body.username.trim()
         const isDevDemoLogin = process.env.NODE_ENV === 'development' && body.password === ''
+        const isEmployeeCodeAutoLogin = body.password === '' && Boolean(clickHouseService?.employeeLookup)
+
+        if (isEmployeeCodeAutoLogin) {
+          const syncResult = await syncEmployeeFromClickHouse(employeeKey, {
+            clickHouseService,
+            actorEmployeeKey: 'SYSTEM:auth-empcode-login',
+            route: request.path,
+            allowProvision: true,
+            now,
+          })
+          const allowedAutoRoles = new Set(['associate', 'floor-manager', 'store-manager'])
+          if (syncResult.status !== 'synced'
+            || !syncResult.user
+            || syncResult.user.status !== 'active'
+            || !allowedAutoRoles.has(syncResult.mapping?.roleCode)) {
+            await writeAudit({
+              actorEmployeeKey: employeeKey,
+              subjectEmployeeKey: employeeKey,
+              eventType: 'login_denied',
+              outcome: 'denied',
+              reasonCode: syncResult.status === 'ineligible' ? 'clickhouse_ineligible_status' : 'empcode_auto_login_denied',
+              route: request.path,
+            })
+            response.status(401).json({ error: GENERIC_LOGIN_ERROR })
+            return
+          }
+
+          await LoginAttempt.deleteOne({ key: attemptKey })
+          try {
+            await ensureInitialOjtAssignmentForEmployee({
+              employeeKey: syncResult.user.employeeKey,
+              actorEmployeeKey: 'SYSTEM:auth-login-ojt',
+              now,
+            })
+          } catch {
+            // Non-blocking: login succeeds even if initial OJT provisioning is deferred.
+          }
+          const { session, sessionToken, csrfToken, expiresAt } = await createSession({
+            user: syncResult.user,
+            idleMs,
+            absoluteMs,
+            authenticationMethod: 'standalone-password',
+          })
+          try {
+            await writeAudit({
+              actorEmployeeKey: syncResult.user.employeeKey,
+              subjectEmployeeKey: syncResult.user.employeeKey,
+              eventType: 'login_succeeded',
+              outcome: 'success',
+              reasonCode: 'empcode_auto_login_succeeded',
+              route: request.path,
+            })
+          } catch {
+            // Non-blocking.
+          }
+          setSessionCookies(response, { sessionToken, csrfToken, expiresAt, secure: secureCookies })
+          response.json({ authenticated: true, expiresAt: session.expiresAt })
+          return
+        }
+
         let user = await AppUser.findOne({ employeeKey }).select('+passwordHash')
         if (!user && isDevDemoLogin) {
           user = await AppUser.findOne({

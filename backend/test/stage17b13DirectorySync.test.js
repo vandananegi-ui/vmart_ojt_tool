@@ -456,4 +456,35 @@ describe('Stage 1.7B.13 automatic access, reviewer routing, and scoped dashboard
     assert.equal(await RoleAssignment.countDocuments({ employeeKey: 'EMP-ASSOC-1', status: 'active' }), 0)
     assert.equal(await ConversionOjtAssignment.countDocuments({ employeeKey: 'EMP-ASSOC-1' }), 1)
   })
+
+  it('auto-provisions Associate, Floor Manager, and Store Manager on passwordless Employee Code login', async () => {
+    // None of these employees have pre-created MongoDB accounts
+    directoryRef.current.push(
+      { EMP_CODE: 'AUTO-ASSOC-1', EMPLOYEE_NAME: 'Auto Assoc', DESIGNATION_NAME: 'Associate', EMPLOYMENT_STATUS: 'ACTIVE', STORE_CODE: 'ST-AUTO', STORE_NAME: 'Auto Store', REGION: 'REG-AUTO', ZONE: 'ZONE-AUTO' },
+      { EMP_CODE: 'AUTO-FM-1', EMPLOYEE_NAME: 'Auto FM', DESIGNATION_NAME: 'Floor Manager', EMPLOYMENT_STATUS: 'ACTIVE', STORE_CODE: 'ST-AUTO', STORE_NAME: 'Auto Store', REGION: 'REG-AUTO', ZONE: 'ZONE-AUTO' },
+      { EMP_CODE: 'AUTO-SM-1', EMPLOYEE_NAME: 'Auto SM', DESIGNATION_NAME: 'Store Manager', EMPLOYMENT_STATUS: 'ACTIVE', STORE_CODE: 'ST-AUTO', STORE_NAME: 'Auto Store', REGION: 'REG-AUTO', ZONE: 'ZONE-AUTO' },
+    )
+
+    const assocRes = await loginAs('AUTO-ASSOC-1', '')
+    assert.equal(assocRes.response.status, 200)
+    const assocAccess = await api('/api/auth/access', { cookies: assocRes.cookies })
+    assert.deepEqual(assocAccess.body.roles.map((r) => r.roleCode), ['associate'])
+    assert.equal(await ConversionOjtAssignment.countDocuments({ employeeKey: 'AUTO-ASSOC-1', designation: 'associate' }), 1)
+
+    const fmRes = await loginAs('AUTO-FM-1', '')
+    assert.equal(fmRes.response.status, 200)
+    const fmAccess = await api('/api/auth/access', { cookies: fmRes.cookies })
+    assert.deepEqual(fmAccess.body.roles.map((r) => r.roleCode), ['floor-manager'])
+    assert.equal(await ConversionOjtAssignment.countDocuments({ employeeKey: 'AUTO-FM-1', designation: 'floor_manager' }), 1)
+
+    const smRes = await loginAs('AUTO-SM-1', '')
+    assert.equal(smRes.response.status, 200)
+    const smAccess = await api('/api/auth/access', { cookies: smRes.cookies })
+    assert.deepEqual(smAccess.body.roles.map((r) => r.roleCode), ['store-manager'])
+    assert.deepEqual(smAccess.body.roles[0].scope, { type: 'store', id: 'ST-AUTO' })
+
+    // Zonal Trainer cannot use passwordless Employee Code login
+    const ztRes = await loginAs('EMP-ZT-NORTH', '')
+    assert.equal(ztRes.response.status, 401)
+  })
 })

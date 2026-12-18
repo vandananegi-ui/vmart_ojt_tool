@@ -91,7 +91,7 @@ function Login({ onLogin, busy, error, mode, notice }) {
               value={username}
               onChange={(event) => setUsername(event.target.value)}
             />
-            <label htmlFor="standalone-password">Password (leave blank for demo accounts)</label>
+            <label htmlFor="standalone-password">Password (optional for Store Staff; required for Admins)</label>
             <input
               id="standalone-password"
               type="password"
